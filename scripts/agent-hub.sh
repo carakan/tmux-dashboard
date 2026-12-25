@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+#
+# agent-hub — the opt-in bundle: the pieces of tmux-agent-plane that a shell
+# script can carry without a daemon. Nothing here is bound by main.tmux; run
+# it yourself, bind it yourself, or point your agents at it (the README has
+# the one-line hint).
+#
+#   agent-hub.sh list                   every agent: kind, state, target, path
+#   agent-hub.sh state <pane>           one pane's state (working/ask/idle/…)
+#   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
+#   agent-hub.sh wait <pane> [secs]     until the pane stops running (or dies)
+#   agent-hub.sh spawn <kind> [path]    launch an agent in a new window, print its pane id
+#   agent-hub.sh focus <pane>           jump to a pane (its window follows)
+#   agent-hub.sh close <pane>           kill a pane
+#   agent-hub.sh graph [pane]           recorded spawn lineage: parents and children
+#   agent-hub.sh sidebar open|close     a persistent window with the live agent list
+#   agent-hub.sh workspace <sub> ...    group sessions: list|create|switch|move|destroy
+#   agent-hub.sh snapshot               write the current layout for restore
+#   agent-hub.sh restore               bring sessions/windows/agents back
+#   agent-hub.sh name [pane]            rename a window after its content
+CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/.envs
+source "$CURRENT_DIR/.envs"
+
+cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+lineage_file="$cache/tmux-fzf-lineage"
+sidebar_file="$cache/tmux-fzf-sidebar"
+snapshot_file="$cache/tmux-fzf-snapshot"
+
+hub_die() { printf 'agent-hub: %s\n' "$1" >&2; exit 2; }
+
+hub_usage() {
+    sed -n '/^#   agent-hub.sh/p' "${BASH_SOURCE[0]}" | sed 's/^#   //'
+}
+
+cmd_list() {
+    local out
+    out=$("$CURRENT_DIR/.pane-render" agents) || hub_die 'list: snapshot failed'
+    if [ -z "$out" ]; then
+        printf 'no agents running\n'
+        return 0
+    fi
+    printf '%s\n' "$out" | while IFS=$'\x1f' read -r id target path kind state; do
+        printf '%-14s %-8s %-14s %s\n' "$kind" "$state" "$target" "$path"
+    done
+}
+
+cmd_state() {
+    local pane="$1"
+    [ -n "$pane" ] || hub_die 'usage: agent-hub.sh state <pane>'
+    local ses f st now
+    ses=$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null) \
+        || hub_die "no such pane: $pane"
+    now=$(date +%s)
+    # an unexpired parked file means parked, a wait file means wait
+    f="$HOME/.cache/tmux-agent-status/parked/${ses}_${pane}.parked"
+    if [ -f "$f" ] && [ "$(head -1 "$f" 2>/dev/null)" -gt "$now" ] 2>/dev/null; then
+        printf 'parked\n'
+        return 0
+    fi
+    f="$HOME/.cache/tmux-agent-status/wait/${ses}_${pane}.wait"
+    if [ -f "$f" ] && [ "$(head -1 "$f" 2>/dev/null)" -gt "$now" ] 2>/dev/null; then
+        printf 'wait\n'
+        return 0
+    fi
+    # the sidecar word when tmux-agent-status tracks the pane
+    f="$HOME/.cache/tmux-agent-status/panes/${ses}_${pane}.status"
+    if [ -f "$f" ]; then
+        st=$(head -1 "$f" 2>/dev/null | tr -d '[:space:]')
+        case "$st" in
+            working|ask|done) printf '%s\n' "$st"; return 0 ;;
+            wait)             printf 'wait\n'; return 0 ;;
+        esac
+    fi
+    # inference, same idea as the tree: spinner or busy phrases mean running
+    case "$(tmux capture-pane -p -t "$pane" -S -12 2>/dev/null)" in
+        *"esc to interrupt"*|*Thinking*|*⠋*|*⣾*|*⣽*|*⣻*|*✳*|*✻*) printf 'running\n' ;;
+        *) printf 'idle\n' ;;
+    esac
+}
+
+cmd_send() {
+    local pane="$1"
+    shift
+    local text="$*"
+    [ -n "$pane" ] && [ -n "$text" ] || hub_die 'usage: agent-hub.sh send <pane> <text>'
+    tmux send-keys -t "$pane" -l -- "$text" && tmux send-keys -t "$pane" Enter
+}
+
+cmd_wait() {
+    local pane="$1" timeout="${2:-900}"
+    [ -n "$pane" ] || hub_die 'usage: agent-hub.sh wait <pane> [seconds]'
+    local i=0 st
+    while [ "$i" -lt "$timeout" ]; do
+        st=$(cmd_state "$pane" 2>/dev/null) || { printf 'pane gone\n'; return 0; }
+        case "$st" in
+            running|working) ;;
+            *) printf '%s\n' "$st"; return 0 ;;
+        esac
+        sleep 2
+        i=$((i + 2))
+    done
+    printf 'wait: timed out (still running)\n' >&2
+    return 1
+}
+
+cmd_spawn() {
+    local kind="$1" path="${2:-$HOME}"
+    [ -n "$kind" ] || hub_die 'usage: agent-hub.sh spawn <kind> [directory]'
+    case "$kind" in
+        claude|codex|gemini|aider|copilot|cursor-agent|opencode|crush|amp|qwen|droid|omp|pi) ;;
+        *) hub_die "unknown agent kind: $kind" ;;
+    esac
+    [ -d "$path" ] || hub_die "no such directory: $path"
+    # the pane that (probably) asked for this: the active pane right now
+    local parent pane
+    parent=$(tmux display-message -p '#{pane_id}' 2>/dev/null)
+    pane=$(tmux new-window -d -P -F '#{pane_id}' -c "$path" "$kind") || hub_die 'spawn failed'
+    if [ -n "$parent" ] && [ "$parent" != "$pane" ]; then
+        printf '%s\t%s\t%s\n' "$(date +%s)" "$pane" "$parent" >>"$lineage_file"
+        tail -200 "$lineage_file" >"$lineage_file.$$" 2>/dev/null \
+            && mv -f "$lineage_file.$$" "$lineage_file"
+    fi
+    printf '%s\n' "$pane"
+}
+
+cmd_focus() {
+    local pane="$1"
+    [ -n "$pane" ] || hub_die 'usage: agent-hub.sh focus <pane>'
+    tmux select-pane -t "$pane"
+}
+
+cmd_close() {
+    local pane="$1"
+    [ -n "$pane" ] || hub_die 'usage: agent-hub.sh close <pane>'
+    tmux kill-pane -t "$pane"
+}
+
+hub_live_info() { # <pane_id> — "target command" when the pane is alive
+    if tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qxF "$1"; then
+        tmux display-message -p -t "$1" \
+            '#{session_name}:#{window_index}.#{pane_index} #{pane_current_command}' 2>/dev/null
+    else
+        printf 'gone\n'
+    fi
+}
+
+cmd_graph() {
+    local pane="$1"
+    if [ ! -s "$lineage_file" ]; then
+        printf 'agent-hub: no spawn lineage recorded (agent-hub.sh spawn records it)\n'
+        return 0
+    fi
+    local target="${pane:-$(tmux display-message -p '#{pane_id}' 2>/dev/null)}"
+    [ -n "$target" ] || hub_die "no such pane: $pane"
+    printf 'spawn lineage for %s (recorded while agent-hub spawns are used):\n' "$target"
+    awk -F'\t' -v t="$target" '$2 == t {print $3}' "$lineage_file" | while read -r p; do
+        printf '  parent: %s (%s)\n' "$p" "$(hub_live_info "$p")"
+    done
+    awk -F'\t' -v t="$target" '$3 == t {print $2}' "$lineage_file" | while read -r c; do
+        printf '  child:  %s (%s)\n' "$c" "$(hub_live_info "$c")"
+    done
+}
+
+cmd_sidebar() {
+    case "${1:-}" in
+        open)
+            [ -f "$sidebar_file" ] && cmd_sidebar_close
+            local wid
+            wid=$(tmux new-window -d -P -F '#{window_id}' -n agents \
+                "$CURRENT_DIR/agent-hub.sh sidebar-watch") || hub_die 'sidebar: window failed'
+            printf '%s\n' "$wid" >"$sidebar_file"
+            ;;
+        close)
+            cmd_sidebar_close
+            ;;
+        sidebar-watch)
+            # the loop behind "sidebar open": a live agent list, refreshed
+            while :; do
+                printf '\033[2J\033[Hagents — live · jump: M-k/M-j · quit: prefix d\n\n'
+                "$CURRENT_DIR/.pane-render" agents 2>/dev/null \
+                    | while IFS=$'\x1f' read -r id target path kind state; do
+                    case "$state" in
+                        running) g='⣽'; c='33' ;;
+                        ask)     g='❓'; c='31' ;;
+                        idle)    g='○'; c='32' ;;
+                        done)    g='✓'; c='1;32' ;;
+                        wait)    g='⏳'; c='36' ;;
+                        parked)  g='⏸'; c='90' ;;
+                        *)       g='·'; c='0' ;;
+                    esac
+                    printf '\033[%sm %s \033[0m %-12s %-8s %s\n' \
+                        "$c" "$g" "$kind" "$state" "$target"
+                done
+                sleep 2
+            done
+            ;;
+        *)
+            hub_die 'usage: agent-hub.sh sidebar open|close'
+            ;;
+    esac
+}
+
+cmd_sidebar_close() {
+    [ -f "$sidebar_file" ] || return 0
+    local wid
+    wid=$(head -1 "$sidebar_file")
+    rm -f "$sidebar_file"
+    tmux kill-window -t "$wid" 2>/dev/null
+    return 0
+}
+
+cmd_workspace() {
+    local sub="${1:-}"
+    shift 2>/dev/null || true
+    local s name first
+    local sessions=()
+    case "$sub" in
+        list)
+            while read -r s; do sessions+=("$s"); done \
+                < <(tmux list-sessions -F '#{session_name}' 2>/dev/null)
+            if [ "${#sessions[@]}" -eq 0 ]; then
+                printf 'no sessions\n'
+                return 0
+            fi
+            for s in "${sessions[@]}"; do
+                name=$(tmux show-option -qv -t "$s" '@tmux_fzf_ws' 2>/dev/null)
+                printf '%-20s %s\n' "$s" "${name:-(none)}"
+            done
+            ;;
+        create)
+            name="${1:-}"
+            shift 2>/dev/null || true
+            [ -n "$name" ] || hub_die 'usage: workspace create <name> [sessions...]'
+            if [ "$#" -eq 0 ]; then
+                sessions=("$(tmux display-message -p '#{session_name}')")
+            else
+                while read -r s; do sessions+=("$s"); done < <(printf '%s\n' "$@")
+            fi
+            for s in "${sessions[@]}"; do
+                tmux set-option -q -t "$s" '@tmux_fzf_ws' "$name"
+            done
+            tmux display-message $TMUX_FZF_CLIENT_ARG "workspace '$name': ${sessions[*]}"
+            ;;
+        switch)
+            name="${1:-}"
+            [ -n "$name" ] || hub_die 'usage: workspace switch <name>'
+            first=""
+            while read -r s; do
+                if [ "$(tmux show-option -qv -t "$s" '@tmux_fzf_ws' 2>/dev/null)" = "$name" ]; then
+                    first="$s"
+                    break
+                fi
+            done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null)
+            if [ -z "$first" ]; then
+                tmux display-message $TMUX_FZF_CLIENT_ARG "workspace '$name': no sessions in it"
+                return 0
+            fi
+            tmux switch-client $TMUX_FZF_CLIENT_ARG -t "$first"
+            ;;
+        move)
+            s="${1:-}"
+            name="${2:-}"
+            [ -n "$s" ] && [ -n "$name" ] || hub_die 'usage: workspace move <session> <name>'
+            tmux set-option -q -t "$s" '@tmux_fzf_ws' "$name"
+            tmux display-message $TMUX_FZF_CLIENT_ARG "session '$s' → workspace '$name'"
+            ;;
+        destroy)
+            name="${1:-}"
+            [ -n "$name" ] || hub_die 'usage: workspace destroy <name>'
+            while read -r s; do
+                [ "$(tmux show-option -qv -t "$s" '@tmux_fzf_ws' 2>/dev/null)" = "$name" ] \
+                    && tmux set-option -qu -t "$s" '@tmux_fzf_ws'
+            done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null)
+            tmux display-message $TMUX_FZF_CLIENT_ARG "workspace '$name' dissolved"
+            ;;
+        *)
+            hub_die 'usage: workspace list|create <name> [sessions...]|switch <name>|move <session> <name>|destroy <name>'
+            ;;
+    esac
+}
+
+cmd_snapshot() {
+    # one line per pane: session, window index, window name, layout, pane
+    # index, command, path, pane id
+    tmux list-panes -a -F \
+        '#{session_name}'$'\t''#{window_index}'$'\t''#{window_name}'$'\t'\
+'#{window_layout}'$'\t''#{pane_index}'$'\t''#{pane_current_command}'$'\t'\
+'#{pane_current_path}'$'\t''#{pane_id}' >"$snapshot_file" \
+        || hub_die "snapshot: cannot write $snapshot_file"
+    local n
+    n=$(grep -c '' "$snapshot_file" 2>/dev/null || echo 0)
+    tmux display-message $TMUX_FZF_CLIENT_ARG "snapshot: $n panes saved"
+}
+
+cmd_restore() {
+    [ -s "$snapshot_file" ] || {
+        tmux display-message $TMUX_FZF_CLIENT_ARG \
+            'restore: no snapshot (run agent-hub.sh snapshot first)'
+        return 0
+    }
+    local ses widx wname layout pidx cmd path pid
+    local cur_sessions wtarget total have i
+    cur_sessions=$(tmux list-sessions -F '#{session_name}' 2>/dev/null)
+    while IFS=$'\t' read -r ses widx wname layout pidx cmd path pid; do
+        [ -n "$ses" ] || continue
+        if ! printf '%s\n' "$cur_sessions" | grep -qxF "$ses"; then
+            tmux new-session -d -s "$ses" 2>/dev/null \
+                && cur_sessions="$cur_sessions"$'\n'"$ses"
+        fi
+        wtarget="$ses:$widx"
+        if ! tmux list-windows -t "=$ses" -F '#{window_index}' 2>/dev/null | grep -qxF "$widx"; then
+            tmux new-window -d -t "=$ses" -n "$wname" 2>/dev/null || continue
+        fi
+        # recreate the window to its recorded pane count, then its geometry
+        total=$(awk -F'\t' -v s="$ses" -v w="$widx" '$1 == s && $2 == w' \
+            "$snapshot_file" | grep -c '')
+        have=$(tmux list-panes -t "$wtarget" 2>/dev/null | grep -c '')
+        i=$have
+        while [ "$i" -lt "$total" ]; do
+            tmux split-window -d -t "$wtarget" 2>/dev/null || break
+            i=$((i + 1))
+        done
+        [ -n "$layout" ] && tmux select-layout -t "$wtarget" "$layout" 2>/dev/null
+    done < "$snapshot_file"
+    # the recorded agents, for relaunch — claude resumes its conversation
+    local agents pick
+    agents=$(awk -F'\t' \
+        '$6 ~ /^(claude|codex|gemini|aider|copilot|cursor-agent|opencode|crush|amp|qwen|droid|omp|pi)$/ {print $1"\t"$2"\t"$6"\t"$7}' \
+        "$snapshot_file" | sort -u)
+    if [ -n "$agents" ]; then
+        pick=$(printf '%s\n' "$agents" | fzf -m \
+            --header 'Restore — TAB marks agents to relaunch, Enter confirms, Esc skips') || pick=""
+        if [ -n "$pick" ]; then
+            printf '%s\n' "$pick" | while IFS=$'\t' read -r ses widx cmd path; do
+                case "$cmd" in
+                    claude) rc='claude --continue' ;;
+                    codex)  rc='codex resume' ;;
+                    *)      rc="$cmd" ;;
+                esac
+                tmux send-keys -t "$ses:$widx" -- "$rc"
+                tmux send-keys -t "$ses:$widx" Enter
+            done
+        fi
+    fi
+    tmux display-message $TMUX_FZF_CLIENT_ARG 'restore: layout back — agents relaunched as marked'
+}
+
+cmd_name() {
+    local pane="${1:-$(tmux display-message -p '#{pane_id}' 2>/dev/null)}"
+    [ -n "$pane" ] || hub_die 'usage: agent-hub.sh name [pane]'
+    local cap name
+    cap=$(tmux capture-pane -p -t "$pane" -S -15 2>/dev/null)
+    name=""
+    if command -v claude >/dev/null 2>&1 && [ -n "$cap" ]; then
+        name=$(printf '%s\n' "$cap" | claude -p \
+            'Name what this terminal session is doing in one to three words. Reply with the name only, no quotes.' \
+            2>/dev/null | head -1)
+        name=$(printf '%s' "$name" | tr -d "\"'" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | cut -c1-24)
+    fi
+    [ -n "$name" ] || name=$(basename "$(tmux display-message -p -t "$pane" '#{pane_current_path}' 2>/dev/null)")
+    [ -n "$name" ] || hub_die 'name: cannot derive a name'
+    tmux rename-window -t "$pane" -- "$name"
+    tmux display-message $TMUX_FZF_CLIENT_ARG "named: $name"
+}
+
+case "${1:-}" in
+    list)      cmd_list ;;
+    state)     shift; cmd_state "$@" ;;
+    send)      shift; cmd_send "$@" ;;
+    wait)      shift; cmd_wait "$@" ;;
+    spawn)     shift; cmd_spawn "$@" ;;
+    focus)     shift; cmd_focus "$@" ;;
+    close)     shift; cmd_close "$@" ;;
+    graph)     shift; cmd_graph "$@" ;;
+    sidebar)   shift; cmd_sidebar "$@" ;;
+    workspace) shift; cmd_workspace "$@" ;;
+    snapshot)  cmd_snapshot ;;
+    restore)   cmd_restore ;;
+    name)      shift; cmd_name "$@" ;;
+    ""|help|-h|--help) hub_usage ;;
+    *)         hub_die "unknown subcommand: $1 (agent-hub.sh help)" ;;
+esac

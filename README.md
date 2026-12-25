@@ -7,6 +7,8 @@
 - Manage panes (switch, break, join, swap, layout, kill, resize). Switch/join show a session ▸ window › pane tree with per-pane agent status.
 - Jump between agents without the prefix (M-k / M-j); filter the pane tree by agent state; sweep dead panes with one cleanup action.
 - Optional status-bar segment counting every agent by state (⣽ running, ✓ done, ○ idle, ❓ ask).
+- Plan quota (Claude and Codex usage limits), track background tasks, and revive recently-closed agents — all from the menu.
+- Opt-in agent hub: an agent-to-agent CLI, a live agent sidebar, session workspaces, spawn lineage, snapshot/restore and AI window naming (`scripts/agent-hub.sh`, nothing bound by default).
 - Search commands and append to command prompt.
 - Search key bindings and execute.
 - Search clipboard history and paste to current window.
@@ -437,6 +439,65 @@ bind-key z run-shell -b '#{TMUX_FZF_DIR}/scripts/cleanup.sh'
 
 Plain shell sessions are never touched — only dead panes and sessions tmux left behind.
 
+## Plan quota
+
+The **quota** menu entry shows the usage limits of your Claude and Codex subscriptions, read-only and side by side:
+
+- **Claude** — reads the OAuth token from `~/.claude/.credentials.json` and asks `https://api.anthropic.com/api/oauth/usage`, the same endpoint Claude Code itself uses. It shows the session (5-hour) and weekly limits with their reset times; a Max subscription also shows the per-model limits. An expired token says so and tells you to log in again.
+- **Codex** — starts `codex app-server` in the background and reads its rate limits over JSON-RPC (`account/rateLimits/read`): the 5-hour and weekly windows with used percentages and reset times. A missing binary or a signed-out account says so on its own line.
+
+No API keys to configure and no `jq` required — the responses are parsed with `awk`, and a missing or logged-out CLI degrades to one explanatory line instead of an error. The entry is part of the default `TMUX_FZF_ORDER`; drop `quota` to hide it.
+
+## Background tasks
+
+The **tasks** entry lists long-running commands you started from tmux and whether each is still alive:
+
+```sh
+scripts/tasks.sh add 'make watch' ~/project   # launches in a new window, records it
+```
+
+The picker shows every task with its state — `running` while its pane lives, the ports it listens on (best effort, via `lsof`), or `stopped` after its command exits or you kill the window — and offers **focus** (jump to the pane), **restart** (launch a fresh one and forget the old) and **remove**. The registry is a plain file, `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-tasks`; nothing else reads or writes it. Drop `tasks` from `TMUX_FZF_ORDER` to hide the menu entry.
+
+## Reviving closed agents
+
+When an agent pane exits, a `pane-exited` hook installed by `main.tmux` (the same guarded pattern as the MRU hooks) appends one line to `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-revive`: pane, session, window, directory and agent kind. Shell exits are not recorded; a pane whose tmux-agent-status sidecar exists is recorded as `agent` even when its command no longer looks like one. The log is capped at 50 entries.
+
+The **revive** entry lists the newest 20 and relaunches them the way you would: claude with `--continue` (the conversation resumes), codex with its `resume` picker, anything else as a plain shell in the same directory. The original session is reused when it still exists, and the window is named after the agent. Drop `revive` from `TMUX_FZF_ORDER` to hide it, or stop recording entirely:
+
+```tmux
+set-hook -gu pane-exited
+```
+
+## Agent hub (opt-in)
+
+`scripts/agent-hub.sh` is one CLI over the agent plane, for your bindings and for the agents themselves. Nothing is bound by default — call it from your own bindings:
+
+```tmux
+bind-key C-a run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-hub.sh list'
+```
+
+| subcommand | what it does |
+| --- | --- |
+| `list` | one line per live agent pane: id, target, path, kind, state |
+| `state <pane>` | the pane's state — sidecar first, inference otherwise |
+| `send <pane> <text>` | type `text` into the pane and press Enter |
+| `wait <pane> [secs]` | block until the pane is no longer running (default 900 s) |
+| `spawn <kind> [path]` | start an agent in a new window and record the lineage |
+| `focus` / `close` | focus the agent picker / close the current agent pane |
+| `graph [pane]` | the spawn tree — which agent started which |
+| `sidebar open` / `close` | a persistent window named `agents` that redraws the live agent list every 2 s |
+| `workspace list\|create\|switch\|move\|destroy` | group sessions into workspaces and switch between them (membership is the tmux session option `@tmux_fzf_ws`) |
+| `snapshot` / `restore` | save the whole server (sessions, windows, pane counts, layouts) and rebuild it; recorded agents are then offered for relaunch (`claude --continue`, `codex resume`, or the recorded command) |
+| `name [pane]` | rename the window after the agent in it — an AI suggestion via `claude -p` when available, otherwise the directory name |
+
+Agents can drive it too — a one-liner for your agent instructions:
+
+```
+You can manage your tmux environment with ~/.tmux/plugins/tmux-fzf/scripts/agent-hub.sh:
+`list` shows live agents, `send <pane> <text>` types into one, `wait <pane>` blocks
+until it is done, `spawn <kind> <path>` starts a new one, `graph` shows who spawned whom.
+```
+
 # Environment variables
 
 Every knob is a plain environment variable read when the picker runs. Set them
@@ -456,7 +517,7 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | --- | --- | --- |
 | `TMUX_FZF_DIR` | `~/.tmux/plugins/tmux-fzf` | Where the plugin lives. `main.tmux` re-exports it into the tmux global environment, so `#{TMUX_FZF_DIR}` also resolves inside your own `bind-key`/`run-shell` lines. Set it *before* the plugin is sourced if you keep it elsewhere. |
 | `TMUX_FZF_LAUNCH_KEY` | `F` | The key that opens the picker. Read once when the plugin is sourced — set it **before** the line that loads tmux-fzf, not after. |
-| `TMUX_FZF_ORDER` | `copy-mode\|session\|window\|pane\|command\|keybinding\|clipboard\|process` | Pipe-separated menu entries and their order. Delete an entry to disable that feature entirely (e.g. drop `clipboard` and `process`). `copy-mode` only appears while you are in copy mode. |
+| `TMUX_FZF_ORDER` | `copy-mode\|session\|window\|pane\|command\|keybinding\|clipboard\|process\|quota\|tasks\|revive` | Pipe-separated menu entries and their order. Delete an entry to disable that feature entirely (e.g. drop `clipboard` and `process`). `copy-mode` only appears while you are in copy mode. |
 | `TMUX_FZF_MENU` | *(unset)* | Your own menu. When non-empty, a `menu` entry is added to the picker; its contents are a `label` / `command` list (see [User Menu](#user-menu) and [Alternative format](#alternative-format-for-tmux_fzf_menu)). |
 | `TMUX_FZF_MENU_POPUP` | *(unset)* | `1` shows the custom menu in a centered popup instead of a picker list (see [Menu Popup](#menu-popup)). |
 | `TMUX_FZF_MENU_POPUP_WIDTH` | `50%` | Popup width when `TMUX_FZF_MENU_POPUP=1`. |
@@ -536,8 +597,12 @@ test/run.sh mru      # cases matching a substring
 
 Covered: `mru.sh` (append atomicity under concurrency, prune dedupe/dead/cap, ordering), `.envs` (geometry + `FZF_DEFAULT_OPTS` construction, compact detection, preview arrays), `pane.sh switch` end-to-end (picker order, recorded pick, exact argv/env shape, agent detection and subprocess rooting, flat-list state glyphs, tree
 popup sizing, the last-pane marker and the cursor that opens on it, the
-pickable-rows list a query asks for, and the old-fzf fallback), and the no-eval
-invariant (user-facing options must stay data, never shell input).
+pickable-rows list a query asks for, and the old-fzf fallback), the quota
+parsers (Claude `limits[]` and fixed-field shapes, Codex rate-limit RPC,
+expired-token and missing-CLI lines), the revive recorder and picker (agent
+vs shell exits, sidecar detection, relaunch commands), the task registry
+(add, live/stopped state, focus/restart/remove), agent navigation, and the
+no-eval invariant (user-facing options must stay data, never shell input).
 
 # License
 

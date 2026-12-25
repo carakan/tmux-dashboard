@@ -20,9 +20,12 @@ printf '    1     0 S /sbin/launchd\n'
 PSTUB
 chmod +x "$STUB_BIN/ps"
 
-# the agent list is the pane order, dead excluded
-agents=$(TMUX_FZF_MRU=0 "$REPO_ROOT/scripts/.pane-render" agents)
+# the agent list is the pane order, dead excluded; each line carries id,
+# target, path, kind and state — navigation cycles on the id (field one)
+agents_full=$(TMUX_FZF_MRU=0 "$REPO_ROOT/scripts/.pane-render" agents)
+agents=$(printf '%s\n' "$agents_full" | cut -d$'\x1f' -f1)
 assert_eq "agent panes in server order" "$(printf '%s\n' '%0' '%3' '%5')" "$agents"
+assert_contains "agent lines carry the kind" "claude" "$agents_full"
 
 nav() { # nav <pane-id> <direction> — run one nav and return its tmux log
     : > "$STUB_TMUX_LOG"

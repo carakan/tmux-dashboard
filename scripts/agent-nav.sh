@@ -18,11 +18,14 @@ agents="$("$CURRENT_DIR/.pane-render" agents)"
 
 cur=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#{pane_id}')
 
+sep=$'\x1f'
 ids=()
 pos=0
 i=0
-while IFS= read -r id; do
-    [[ -z "$id" ]] && continue
+while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    # agents lines carry id, target, path, kind, state — cycle on the id
+    id="${line%%"$sep"*}"
     ids[$i]="$id"
     [[ "$id" == "$cur" ]] && pos=$((i + 1))
     i=$((i + 1))

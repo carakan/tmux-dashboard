@@ -267,6 +267,68 @@ state-filter.t.sh, cleanup.t.sh, agent-nav.t.sh. lib.sh's tmux stub learned
 `#{pane_id}` (STUB_PANE_ID) and `#{session_name}:#{window_index}` for the nav
 tests. Suite: 14 cases.
 
+## Eighth pass (tier 2/3, 2026-12-25)
+
+Quota viewer, revive, background tasks (wired into the menu), plus one
+opt-in bundle — `scripts/agent-hub.sh` — kept out of `main.tmux` per the
+user's explicit instruction (tier 3 = opt-in only).
+
+- **quota.sh** — Claude: sed-extract `accessToken`/`subscriptionType` from
+  `~/.claude/.credentials.json`, curl `api.anthropic.com/api/oauth/usage`
+  with `anthropic-beta: oauth-2025-04-20`; parse `limits[]` (kind/percent/
+  resets_at/scope.model.display_name) or the fixed `five_hour`/`seven_day`/
+  `seven_day_opus` fallback with awk (no jq). 401 → "login expired". Codex:
+  `codex -s read-only -a never app-server` in the background, JSON-RPC
+  `initialize` → `account/read` (null `.account` = signed out) →
+  `account/rateLimits/read` (`primary`/`secondary`: usedPercent,
+  windowDurationMins 300→5h / 10080→week, resetsAt epoch). Reset times via
+  runtime GNU/BSD date detection; a killed background server after 15 s
+  (no `timeout` on macOS) yields "no answer".
+- **.revive-record + revive.sh** — recording rides a guarded `pane-exited`
+  hook (same per-event grep guard as the MRU hooks; `pane-exited` fires
+  while the pane still exists so `#{pane_*}` formats expand — `pane-died`
+  does not). Kind = exact/basename agent_re match, else the tmux-agent-status
+  sidecar proves an agent (+ capture-pane for the real name), else skipped.
+  History file capped at 50. The picker lists the newest 20 and relaunches:
+  claude `--continue`, codex `resume`, other kinds a plain shell; session
+  reused via `has-session -t "=ses"`. fzf hidden-index trick: idx column
+  hidden with `--with-nth=2..`, full line returns, `cut -f` maps back.
+- **tasks.sh** — registry `$XDG_CACHE_HOME/tmux-fzf-tasks`
+  (`id\tcmd\tpath\tpane`); `add` = `new-window -d -P -F '#{pane_id}' -c dir`
+  + record + print the pane id. State = pane-exists check; ports best-effort
+  via pane_pid + one level of children + `lsof -iTCP:LISTEN`. Actions:
+  focus/restart (re-links the registry to the new pane)/remove.
+- **agent-hub.sh (opt-in)** — `list`/`state`/`send`/`wait`/`spawn`
+  (lineage log `$XDG_CACHE_HOME/tmux-fzf-lineage`)/`focus`/`close`/`graph`/
+  `sidebar open|close` (window named `agents` running a 2 s redraw loop, id
+  in `$XDG_CACHE_HOME/tmux-fzf-sidebar`)/`workspace …` (membership = session
+  option `@tmux_fzf_ws`)/`snapshot`+`restore` (list-panes TSV → recreate
+  sessions/windows/pane counts + `select-layout`, then fzf -m relaunch of
+  recorded agents)/`name` (claude -p suggestion, else directory basename).
+- **.pane-render agents mode extended** to `id\ttarget\tpath\tkind\tstate`
+  per agent pane (dead excluded). Trap: `agent_names` lines are
+  `rootpid\x1fagentpid\x1fname` — the name is `substr(rest, q + 1)`, not
+  `substr(rest, 1, q - 1)` (the first cut emitted pids as kinds; a live
+  smoke caught it). `agent-nav.sh` reads field 1 only — unaffected.
+- **test/lib.sh** — stub gained `list-sessions`, `set-option`/`show-option`
+  (state in `$SANDBOX/opt.<ses>`), `new-window` → STUB_NEW_PANE, and the
+  `#{session_name}`/`#{pane_pid}`/`#{pane_current_path}` format expansions.
+  Traps: (1) the stub heredoc is UNQUOTED — a runtime `case "$*"` expanded
+  at write time and silently answered every query with one session; escape
+  as `case "\$*"`. (2) Every case MUST call `stub_tmux` or the real tmux
+  leaks into the case (bit tasks + revive first run). (3) `tail -r` is NOT
+  portable — this box's uutils/coreutils tail 0.8 rejects `-r`; revive.sh
+  now reverses in pure bash (`rev_lines`, arrays are fine on bash 3.2).
+  (4) lib.sh scrubs `STUB_*` too: an exported STUB_TMUX_LOG from an earlier
+  sandbox leaked into later runs and broke pane.t.sh's `.preview` capture.
+- **main.sh** — default ORDER extended with `quota|tasks|revive`; dropping
+  an entry hides the feature (documented).
+
+Suite: 18 cases (new: quota, tasks, revive; agent-nav re-pinned for the
+extended agents output). Live smokes: quota popups, tasks add/picker,
+sidebar open/close, snapshot/restore, workspace tag/destroy, hook install
++ fire.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
@@ -294,6 +356,21 @@ tests. Suite: 14 cases.
   `'` inside it (even in a comment) ends the string early and bash then
   parses awk source. Write glyphs as octal escapes (`\357\201\240`), never
   literal apostrophes.
+- **tmux validates hook names** — `set-hook -ag pane-died`, `pane-exited`,
+  `after-split-window`, `after-new-window`, `after-kill-pane` all exist; a
+  bogus name fails silently (as does `set-hook` on tmux < 3.2 without
+  popups). Guard installs with a per-event grep so re-sourcing is a no-op.
+- **`tail -r` is GNU/BSD only** — uutils/coreutils tail (0.8) errors
+  "unexpected argument '-r'". Reverse files in pure bash when a script must
+  run anywhere; the count form (`tail -50`) is fine everywhere.
+- **`codex app-server` speaks JSON-RPC over stdio** — `initialize` first,
+  then `account/read` / `account/rateLimits/read`; `.account` null means
+  signed out. `windowDurationMins`: 300 = 5 h, 10080 = week.
+- **Claude quota endpoint** — `GET https://api.anthropic.com/api/oauth/usage`
+  with the OAuth token from `~/.claude/.credentials.json`
+  (`.claudeAiOauth.accessToken`) + `anthropic-beta: oauth-2025-04-20`;
+  401 = expired token. Response: `limits[]` or fixed
+  `five_hour`/`seven_day`/`seven_day_opus` with utilization + resets_at.
 
 ## Deliberately NOT changing (decided, don't re-litigate)
 

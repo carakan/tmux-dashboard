@@ -11,8 +11,10 @@
 #   .pane-render flat              print the flat "S:W.P: detail" list
 #   .pane-render status            print the per-state agent counts for a
 #                                  tmux status segment (scripts/.status)
-#   .pane-render agents            print the agent pane ids, in pane order,
-#                                  dead excluded (agent navigation)
+#   .pane-render agents            print one line per agent pane — id,
+#                                  target, path, kind, state, \x1f-separated,
+#                                  in pane order, dead excluded (navigation,
+#                                  agent-hub)
 #   .pane-render cycle [query]     advance the in-picker state filter one
 #                                  stop and print the filtered list
 #
@@ -844,12 +846,20 @@ case "$mode" in
         render_status
         ;;
     agents)
-        # the agent pane ids, in the server's own pane order, dead excluded:
-        # the direct-navigation script cycles through this list
+        # One line per agent pane — id, target, path, kind, state — in the
+        # server's own pane order, dead excluded. The navigation script
+        # cycles on the first field; agent-hub lists and colors the rest.
         compute_snapshot
         printf '%s\n' "$panes_raw" | awk -v sep="$sep" '
             BEGIN {
                 FS = sep
+                na = split(ENVIRON["agent_names"], AN, "\n")
+                for (ia = 1; ia <= na; ia++) {
+                    p = index(AN[ia], sep); if (p == 0) continue
+                    root = substr(AN[ia], 1, p - 1); rest = substr(AN[ia], p + 1)
+                    q = index(rest, sep); if (q == 0) continue
+                    aname[root] = substr(rest, q + 1)
+                }
                 nst = split(ENVIRON["pane_statuses"], S, "\n")
                 for (is = 1; is <= nst; is++) if (S[is] != "") {
                     p = index(S[is], sep)
@@ -858,7 +868,10 @@ case "$mode" in
             }
             NF >= 10 {
                 stt = ($1 in st) ? st[$1] : ""
-                if (stt != "" && stt != "dead") print $1
+                if (stt != "" && stt != "dead") {
+                    kind = ($10 in aname) ? aname[$10] : "?"
+                    print $1 sep $2 sep $9 sep kind sep stt
+                }
             }'
         ;;
     cycle)

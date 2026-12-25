@@ -59,6 +59,15 @@ for hook in after-select-pane after-select-window; do
     fi
 done
 
+# Revive history: record the exit of agent panes so scripts/revive.sh can
+# bring them back. Same guard style as the MRU hooks — per event, and only
+# when our own hook is not already in the list. tmux validates hook names,
+# so an older tmux without pane-exited fails the set-hook and we skip it.
+if ! tmux show-hooks -g pane-exited 2>/dev/null | grep -q "revive-record"; then
+    tmux set-hook -ag pane-exited \
+        "run-shell -b '$plugin_dir/scripts/.revive-record #{pane_id} #{session_name} #{window_index} #{pane_current_path} #{pane_current_command}'" 2>/dev/null
+fi
+
 # Direct agent navigation: M-k / M-j focus the previous / next agent pane
 # across sessions, without the prefix (the keys tmux-agent-plane popularised).
 # Root table, so they work while typing; the binding overwrites any M-k / M-j

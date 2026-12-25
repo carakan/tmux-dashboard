@@ -20,7 +20,11 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           TMUX_FZF_SESSION_FORMAT TMUX_FZF_WINDOW_FILTER TMUX_FZF_PREVIEW \
           TMUX_FZF_PREVIEW_FOLLOW TMUX_FZF_CLIENT TMUX_FZF_CLIENT_WIDTH \
           TMUX_FZF_CLIENT_HEIGHT TMUX_FZF_MENU TMUX_FZF_SWITCH_CURRENT \
-          TMUX_FZF_ORDER FZF_DEFAULT_OPTS; do
+          TMUX_FZF_ORDER FZF_DEFAULT_OPTS \
+          STUB_TMUX_LOG STUB_PANE_ID STUB_LAST STUB_CURRENT \
+          STUB_FZF_PICK_GREP STUB_FZF_PICK1 STUB_FZF_PICK2 STUB_FZF_VERSION \
+          STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_SESSION_NAME \
+          STUB_HAVE_DEAD STUB_CURL_CODE; do
     unset "$_v"
 done
 unset _v
@@ -65,6 +69,9 @@ case "\$1" in
                   *"-t %5"*) echo "ops:0" ;;
                   *) echo "dev:2" ;;
                 esac ;;
+            *'#{session_name}'*) echo "\${STUB_SESSION_NAME:-dev}" ;;
+            *'#{pane_pid}'*) echo "\${STUB_PANE_PID:-5014}" ;;
+            *'#{pane_current_path}'*) echo "\${STUB_PANE_PATH:-\$HOME/w3}" ;;
             *) echo "\${STUB_CURRENT:-dev:2.1}: vim" ;;
           esac ;;
       esac ;;
@@ -85,6 +92,19 @@ case "\$1" in
         *-ep*) echo "CAPTURED:\$*" ;;
         *) : ;;
       esac ;;
+  list-sessions) printf 'dev\nops\n' ;;
+  set-option)
+      ses=\$(printf '%s' "\$*" | sed -n 's/.*-t \([^ ]*\) .*/\1/p')
+      if printf '%s' "\$*" | grep -q -- '-qu'; then
+          rm -f "$SANDBOX/opt.\$ses"
+      else
+          printf '%s' "\${@: -1}" > "$SANDBOX/opt.\$ses"
+      fi ;;
+  show-option)
+      ses=\$(printf '%s' "\$*" | sed -n 's/.*-t \([^ ]*\) .*/\1/p')
+      [ -f "$SANDBOX/opt.\$ses" ] && cat "$SANDBOX/opt.\$ses"
+      ;;
+  new-window) echo "\${STUB_NEW_PANE:-%9}" ;;
 esac
 exit 0
 STUB

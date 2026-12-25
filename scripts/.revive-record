@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#
+# Target of the pane-exited hook (installed by main.tmux): record the exit of
+# an agent pane so scripts/revive.sh can bring it back. The kind is best
+# effort — the pane's command at exit time, the tmux-agent-status sidecar that
+# proves it was an agent pane, or the agent's name in its final screen. Plain
+# shell exits are not recorded.
+#
+#   .revive-record <pane_id> <session> <window_index> <path> <command>
+
+pane_id="$1"
+ses="$2"
+widx="$3"
+path="$4"
+cmd="$5"
+[ -n "$pane_id" ] || exit 0
+
+file="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf-revive"
+
+kind=""
+a=""
+for a in claude codex gemini aider copilot cursor-agent opencode crush amp qwen droid omp pi; do
+    if [ "$cmd" = "$a" ] || [ "${cmd##*/}" = "$a" ]; then
+        kind="$a"
+        break
+    fi
+done
+
+# The sidecar proves the pane was an agent even when the command no longer
+# looks like one; try to learn the real kind from its final screen.
+if [ -z "$kind" ] && [ -f "$HOME/.cache/tmux-agent-status/panes/${ses}_${pane_id}.status" ]; then
+    kind="agent"
+    k=$(tmux capture-pane -p -t "$pane_id" -S -30 2>/dev/null \
+        | grep -oE '(claude|codex|gemini|aider|opencode|crush)' | tail -1)
+    [ -n "$k" ] && kind="$k"
+fi
+[ -n "$kind" ] || exit 0
+
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$(date +%s)" "$pane_id" "$ses" "$widx" "$path" "$kind" >>"$file"
+
+# Cap at 50 entries, newest kept
+tail -50 "$file" >"$file.$$" 2>/dev/null && mv -f "$file.$$" "$file"
