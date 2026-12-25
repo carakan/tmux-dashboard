@@ -233,6 +233,40 @@ marked: an escaped `\|` inside a code span is the literal pipe, an unescaped
 `|` splits the cell — so the ORDER default uses `\|` and its meaning spells
 "Pipe-separated" instead.
 
+## Seventh pass (agent features, 2026-12-25)
+
+Five agent-plane-inspired additions, all daemon-free:
+
+- **done vs idle split.** The sidecar's exact `done` is now its own state: ✓
+  bold green = a finished turn not yet looked at; ○ green = inferred idle (no
+  running turn). Previously both rendered as the same green ✓. Session counts
+  and the legend show both.
+- **State filter.** `TMUX_FZF_PANE_STATE` (comma separated) restricts the tree
+  and pickable rows to the listed states; `apply_state_filter` drops
+  non-matching panes from `panes_raw` inside `render_fresh` only — flat and
+  status stay unfiltered. `ctrl-x` in the switch picker cycles
+  all→ask→running→done→idle→dead via a `state_filter` file in the picker cache
+  dir, which wins over the env for the rest of the run.
+- **Status-bar counter.** `.pane-render` gained a `status` mode
+  (`render_status`) and `scripts/.status` wraps it for a `status-right`
+  `#(…)` segment: colored per-state totals from the same snapshot.
+- **Cleanup.** `scripts/cleanup.sh` kills dead panes then pane-less sessions
+  and reports counts; also the pane picker's "cleanup" action.
+- **Agent navigation.** `.pane-render` gained an `agents` mode (agent pane ids
+  in server order, dead excluded); `scripts/agent-nav.sh` cycles prev/next
+  with wrapping and selects window+pane; `main.tmux` binds M-k/M-j in the root
+  table.
+
+Trap worth remembering: `pane_statuses` is a variable holding CONTENT, not a
+path — awk must `split(ENVIRON["pane_statuses"], …)`, not
+`getline < ENVIRON[…]` (the filename idiom the ps/mru files use). The first
+cut got this wrong and the filter silently emptied every tree.
+
+Tests: pane.t.sh re-pinned for the glyph split; new status.t.sh,
+state-filter.t.sh, cleanup.t.sh, agent-nav.t.sh. lib.sh's tmux stub learned
+`#{pane_id}` (STUB_PANE_ID) and `#{session_name}:#{window_index}` for the nav
+tests. Suite: 14 cases.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown

@@ -55,9 +55,16 @@ case "\$1" in
       case "\$*" in
         *"{last}"*) echo "\${STUB_LAST:-%2}" ;;
         *)
-          case "\$3" in
+          case "\$*" in
             *zoomed_flag*) echo 0 ;;
-            '#S:#{window_index}.#{pane_index}') echo "\${STUB_CURRENT:-dev:2.1}" ;;
+            *'#S:#{window_index}.#{pane_index}'*) echo "\${STUB_CURRENT:-dev:2.1}" ;;
+            *'#{pane_id}'*) echo "\${STUB_PANE_ID:-%1}" ;;
+            *'#{session_name}:#{window_index}'*)
+                case "\$*" in
+                  *"-t %3"*) echo "dev:3" ;;
+                  *"-t %5"*) echo "ops:0" ;;
+                  *) echo "dev:2" ;;
+                esac ;;
             *) echo "\${STUB_CURRENT:-dev:2.1}: vim" ;;
           esac ;;
       esac ;;

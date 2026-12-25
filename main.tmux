@@ -58,3 +58,11 @@ for hook in after-select-pane after-select-window; do
         tmux set-hook -ag "$hook" "run-shell -b '$plugin_dir/scripts/mru.sh record #{pane_id}'"
     fi
 done
+
+# Direct agent navigation: M-k / M-j focus the previous / next agent pane
+# across sessions, without the prefix (the keys tmux-agent-plane popularised).
+# Root table, so they work while typing; the binding overwrites any M-k / M-j
+# of your own — "unbind -T root M-k" reclaims it. The destination follows the
+# client that pressed the key.
+tmux bind-key -T root M-k run-shell -b "TMUX_FZF_CLIENT='#{client_tty}' '$plugin_dir/scripts/agent-nav.sh' prev"
+tmux bind-key -T root M-j run-shell -b "TMUX_FZF_CLIENT='#{client_tty}' '$plugin_dir/scripts/agent-nav.sh' next"

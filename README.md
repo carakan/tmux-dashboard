@@ -5,6 +5,8 @@
 - Manage sessions (switch, new, rename, detach, kill).
 - Manage windows (switch, link, move, swap, rename, kill).
 - Manage panes (switch, break, join, swap, layout, kill, resize). Switch/join show a session ▸ window › pane tree with per-pane agent status.
+- Jump between agents without the prefix (M-k / M-j); filter the pane tree by agent state; sweep dead panes with one cleanup action.
+- Optional status-bar segment counting every agent by state (⣽ running, ✓ done, ○ idle, ❓ ask).
 - Search commands and append to command prompt.
 - Search key bindings and execute.
 - Search clipboard history and paste to current window.
@@ -181,7 +183,8 @@ States are inferred when the picker opens, from the pane itself — no daemon, n
 | glyph | meaning |
 | --- | --- |
 | `⣽` yellow | coding agent running (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp): a spinner or `esc to interrupt` in its last output lines — or an exact `working` state from tmux-agent-status |
-| `✓` green | agent idle — turn done, waiting for you (or the plugin's exact `done`) |
+| `✓` bold green | agent **done** — a finished turn that has not been looked at yet (the sidecar's exact `done`) |
+| `○` green | agent idle — no sign of a running turn right now (inferred) |
 | `❓` red | agent needs you — permission or question pending (exact `ask` from tmux-agent-status) |
 | `⏳` cyan | agent on a timed wait that has not expired yet (exact `wait`) |
 | `⏸` dim | agent parked by tmux-agent-status |
@@ -189,13 +192,20 @@ States are inferred when the picker opens, from the pane itself — no daemon, n
 | *(none)* | plain pane — no state is invented for it |
 | `` yellow | the pane you came from — the most recently used pane that is not the current one, or tmux's `{last}` pane when the MRU log is off or empty |
 
-Sessions show aggregate counts (`⣽ 1 ✓ 2 ❓ 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
+Sessions show aggregate counts (`⣽ 1 ✓ 2 ○ 3 ❓ 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
 
 | variable | default | meaning |
 | --- | --- | --- |
 | `TMUX_FZF_PANE_REFRESH` | `2` | seconds between two live refreshes of the pane board; `0` freezes it |
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | the spinner's frame rate — seconds between two frames (fractional values allowed, `0.05` = 20 fps); `0` freezes the spinner |
 | `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | the braille frames the spinner cycles through, space-separated; the same set feeds fzf's own loading indicator (fzf ≥ 0.76) |
+| `TMUX_FZF_PANE_STATE` | *(unset)* | comma-separated agent states the tree and pickable rows show (`running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`); unset shows every state — `ctrl-x` in the switch picker cycles the filter live |
+
+### Filtering by agent state
+
+`TMUX_FZF_PANE_STATE` limits the tree and the pickable rows to the agent states you list — `running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`, comma separated. Sessions and windows with no matching pane disappear, so "show me everything that needs me" is `TMUX_FZF_PANE_STATE=ask,wait`. The flat kill/swap lists and the status counts are never filtered — they are structural and global by nature.
+
+Inside the switch picker, **`ctrl-x`** cycles the filter live — all → ask → running → done → idle → dead → all — and the header reminds you of the key. The cycle is per run: it lives in the picker's cache directory, and once you have cycled, it wins over `TMUX_FZF_PANE_STATE` until the picker closes.
 
 The current pane is never a pick target — you cannot re-pick yourself — but its window still shows it **read-only** next to the window name: a green `●` with the pane's command and state (`2 dotfiles ● omp ⣽`), so you always see where you are and whether your agent is busy or done. When the current pane is the only pane in its window, the window line carries it inline instead (`1 SD-blog ─ claude ⣽ · ~/d/p/tmux-fzf`). With `TMUX_FZF_SWITCH_CURRENT=1` the pane becomes a normal row and the annotation disappears.
 
@@ -216,6 +226,16 @@ scripts/mru.sh list    # newest first
 scripts/mru.sh prune   # drop entries for panes that no longer exist
 scripts/mru.sh file    # print the log path
 ```
+
+## Status-bar agent counter
+
+`scripts/.status` prints the per-state totals of every agent pane in the server as a colored segment — `⣽ 2 ✓ 1 ○ 3 ❓ 1`, only the states that are present — from the same snapshot the tree uses. Reference it from your status line and tmux refreshes it on its own cadence (`status-interval`):
+
+```tmux
+set -g status-right '#($TMUX_FZF_DIR/scripts/.status) %H:%M'
+```
+
+The counts follow the sidecar exactly when tmux-agent-status tracks a pane (✓ done means a finished turn you have not looked at yet) and fall back to the same inference as the tree otherwise. It is read-only, and no variable changes its behavior.
 
 ## Fzf Behavior
 
@@ -390,6 +410,33 @@ bind-key a run-shell -b "TMUX_FZF_CLIENT='#{client_tty}' ~/.tmux/plugins/tmux-fz
 
 If `$TMUX_FZF_CLIENT` is unset, the behavior is unchanged (most recently active client).
 
+## Jumping between agents
+
+**M-k** and **M-j** (no prefix) focus the previous and next agent pane across all sessions, wrapping at either end — `main.tmux` binds them in tmux's root table, so they work while you are typing. From a non-agent pane, M-j starts at the first agent and M-k at the last; dead agent panes are skipped. The keys follow the client that pressed them.
+
+To reclaim M-k / M-j for yourself, unbind after the plugin loads:
+
+```tmux
+unbind -T root M-k
+unbind -T root M-j
+```
+
+or call the script from any binding of your own:
+
+```tmux
+bind-key C-Space run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-nav.sh next'
+```
+
+## Cleanup
+
+`scripts/cleanup.sh` is one sweep: it kills every dead pane (the remain-on-exit leftovers of agents that exited) and any session left without a pane, then reports the count. The pane picker offers it as the **cleanup** action; bind it wherever you like:
+
+```tmux
+bind-key z run-shell -b '#{TMUX_FZF_DIR}/scripts/cleanup.sh'
+```
+
+Plain shell sessions are never touched — only dead panes and sessions tmux left behind.
+
 # Environment variables
 
 Every knob is a plain environment variable read when the picker runs. Set them
@@ -423,6 +470,7 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_PANE_REFRESH` | `2` | Seconds between live refreshes of the pane board; `0` freezes it. |
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | Seconds between spinner frames (fractional allowed, `0.05` = 20 fps); `0` freezes the spinner. |
 | `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | The braille frames the spinner cycles through, space-separated. The same set feeds fzf's own loading indicator (fzf ≥ 0.76), so the tree and the spinner speak one language. |
+| `TMUX_FZF_PANE_STATE` | *(unset)* | Comma-separated agent states the pane tree and pickable rows show (`running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`); unset shows every state. `ctrl-x` in the switch picker cycles the filter live — see [Filtering by agent state](#filtering-by-agent-state) |
 | `TMUX_FZF_WINDOW_FILTER` | *(none)* | A tmux format filter applied to the window list before it is shown (see [Filter](#filter)). |
 | `TMUX_FZF_SWITCH_CURRENT` | *(unset)* | Non-empty re-admits the current pane, window **and** session to their pickers (see [Filter](#filter)). |
 | `TMUX_FZF_SWITCH_CURRENT_PANE` | *(→ global)* | Per-entity override: `1` re-includes the current pane, `0` excludes it, unset falls back to `TMUX_FZF_SWITCH_CURRENT`. A `0` here overrides a global `1`. |

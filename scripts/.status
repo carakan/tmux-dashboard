@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Agent counts for a tmux status segment. Prints the colored per-state totals
+# of every agent pane in the server — "⣽ 2 ✓ 1 ○ 3 ❓ 1", only the states that
+# are present — from the same snapshot the pane tree uses (process-tree
+# detection plus the tmux-agent-status sidecar). Reference it from your status
+# line and tmux refreshes it on its own cadence (status-interval):
+#
+#   set -g status-right '#($TMUX_FZF_DIR/scripts/.status) %H:%M'
+#
+# States: ⣽ running, ✓ done (a finished turn not yet looked at), ○ idle,
+# ❓ ask, ⏳ wait, ⏸ parked, ✝ dead. Read-only; no variables change it.
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.pane-render" status

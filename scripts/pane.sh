@@ -61,7 +61,7 @@ spin_on=1
 [[ "$spin_secs" =~ ^0+(\.0+)?$ ]] && spin_on=0
 
 if [[ -z "$1" ]]; then
-    action=$(printf "switch\nbreak\njoin\nswap\nlayout\nkill\nresize\n[cancel]" | fzf --header 'Select an action.')
+    action=$(printf "switch\nbreak\njoin\nswap\nlayout\nkill\nresize\ncleanup\n[cancel]" | fzf --header 'Select an action.')
 else
     action="$1"
 fi
@@ -91,6 +91,9 @@ elif [[ "$action" == "resize" ]]; then
             tmux resize-pane -D "$size"
         fi
     fi
+elif [[ "$action" == "cleanup" ]]; then
+    # one sweep: dead panes and the sessions left without one (cleanup.sh)
+    "$CURRENT_DIR/cleanup.sh"
 else
     if [[ "$action" == "kill" || "$action" == "join" ]]; then
         fzf_header=(--header 'Select target pane(s). Press TAB to mark multiple items.')
@@ -108,6 +111,8 @@ else
         tree_header='Select target pane.'
         [[ "$action" == "join" ]] && tree_header='Select target pane(s). Press TAB to mark multiple items.'
         [[ -n "$legend" ]] && tree_header="$tree_header"$'\n'"$legend"
+        [[ "$action" == "switch" ]] \
+            && tree_header="$tree_header"$'\n'"$(printf '\e[2mctrl-x: filter by agent state\e[0m')"
 
         # The pane you came from — the most recently used pane that is not the
         # current one — is marked in the tree; the picker opens with the
@@ -140,6 +145,10 @@ else
         (( cursor_row > 0 )) && binds+=(--bind "start:pos($cursor_row)")
         if [[ "$action" == "switch" ]]; then
             binds+=(--bind "change:reload($render_cmd auto {q})")
+            # ctrl-x cycles the agent-state filter (all → ask → running →
+            # done → idle → dead → all); the filter lives in the cache dir, so
+            # the timer refresh keeps it for the rest of the run
+            binds+=(--bind "ctrl-x:reload($render_cmd cycle {q})")
             if (( have_timer )) && (( refresh_secs > 0 )); then
                 binds+=(--bind "every($refresh_secs):reload($render_cmd refresh {q})")
             fi

@@ -9,6 +9,12 @@
 #   .pane-render tick [query]      re-print the cached list with the spinner
 #                                  moved one frame — no tmux calls
 #   .pane-render flat              print the flat "S:W.P: detail" list
+#   .pane-render status            print the per-state agent counts for a
+#                                  tmux status segment (scripts/.status)
+#   .pane-render agents            print the agent pane ids, in pane order,
+#                                  dead excluded (agent navigation)
+#   .pane-render cycle [query]     advance the in-picker state filter one
+#                                  stop and print the filtered list
 #
 # The query picks the SHAPE of the list, not only what it filters: an empty
 # query shows the tree (session ▸ window › pane, every pane with its live
@@ -87,7 +93,8 @@ dir_shrink='
     # agent actually spins while you watch the board.
     function state_glyph(st) {
         if (st == "running") return run_c spin_frame rst
-        if (st == "idle") return idle_c "✓" rst
+        if (st == "done") return done_c "✓" rst
+        if (st == "idle") return idle_c "○" rst
         if (st == "ask") return ask_c "❓" rst
         if (st == "wait") return wait_c "⏳" rst
         if (st == "parked") return parked_c "⏸" rst
@@ -97,8 +104,9 @@ dir_shrink='
     BEGIN {
         ESC = sprintf("%c", 27); rst = ESC "[0m"
         bold = ESC "[1m"; ital = ESC "[3m"; dim = ESC "[2m"
-        run_c = ESC "[1;33m"; idle_c = ESC "[32m"; dead_c = ESC "[2;31m"
-        ask_c = ESC "[1;31m"; wait_c = ESC "[36m"; parked_c = ESC "[2m"
+        run_c = ESC "[1;33m"; done_c = ESC "[1;32m"; idle_c = ESC "[32m"
+        dead_c = ESC "[2;31m"; ask_c = ESC "[1;31m"; wait_c = ESC "[36m"
+        parked_c = ESC "[2m"
         style = ENVIRON["TMUX_FZF_PANE_PATH_STYLE"]
         if (style != "fish" && style != "full" && style != "basename") style = "fish"
         if (spin_frame == "") spin_frame = "⣽"
@@ -239,7 +247,9 @@ compute_snapshot() {
     # pane the status is inferred at render time from the pane itself: a pane
     # whose current command is a known coding agent gets its last output
     # lines inspected; a spinner or "esc to interrupt" means running, anything
-    # else means the agent sits idle (turn done, waiting for you). Dead panes
+    # else means no turn is running (idle). An exact done from the sidecar
+    # stays distinct: ✓ marks a finished turn that has not been looked at yet.
+    # Dead panes
     # — any pane, agent or not — come straight from tmux's dead flag. Agent
     # panes are found by walking the process tree: a pane is an agent pane
     # when any process under its root pid has an agent command as its
@@ -364,7 +374,7 @@ compute_snapshot() {
                             working) state=running ;;
                             ask) state=ask ;;
                             wait) state=wait ;;
-                            done) state=idle ;;
+                            done) state=done ;;
                         esac
                     fi
                 fi
@@ -475,6 +485,7 @@ render_tree() {
         if (!(wk in wrank) || r < wrank[wk]) { wrank[wk] = r; wtar[wk] = tgt; wnum[wk] = widx }
         wn[wk] = wnm
         if (st == "running") cnt[ses, "r"]++
+        else if (st == "done") cnt[ses, "k"]++
         else if (st == "idle") cnt[ses, "i"]++
         else if (st == "dead") cnt[ses, "d"]++
         else if (st == "ask") cnt[ses, "a"]++
@@ -566,7 +577,8 @@ render_tree() {
             # A space between the glyph and its count: the braille spinner is
             # a wide character and crowds the digit next to it.
             if (cnt[s, "r"]) counts = counts " " run_c "⣽ " cnt[s, "r"] rst
-            if (cnt[s, "i"]) counts = counts " " idle_c "✓ " cnt[s, "i"] rst
+            if (cnt[s, "k"]) counts = counts " " done_c "✓ " cnt[s, "k"] rst
+            if (cnt[s, "i"]) counts = counts " " idle_c "○ " cnt[s, "i"] rst
             if (cnt[s, "a"]) counts = counts " " ask_c "❓ " cnt[s, "a"] rst
             if (cnt[s, "d"]) counts = counts " " dead_c "✝ " cnt[s, "d"] rst
             emit(star[s] sep bold "▸ " s rst counts sep id_of[star[s]])
@@ -651,7 +663,8 @@ render_legend() {
     done <<< "$pane_statuses"
     legend=""
     [[ "$states" == *" running "* ]] && legend+=$'\e[1;33m⣽\e[0m busy  '
-    [[ "$states" == *" idle "* ]] && legend+=$'\e[32m✓\e[0m done  '
+    [[ "$states" == *" done "* ]] && legend+=$'\e[1;32m✓\e[0m done  '
+    [[ "$states" == *" idle "* ]] && legend+=$'\e[32m○\e[0m idle  '
     [[ "$states" == *" ask "* ]] && legend+=$'\e[1;31m❓\e[0m waiting  '
     [[ "$states" == *" wait "* ]] && legend+=$'\e[36m⏳\e[0m timer  '
     [[ "$states" == *" parked "* ]] && legend+=$'\e[2m⏸\e[0m parked  '
@@ -659,6 +672,79 @@ render_legend() {
     legend+=$'\e[1;32m●\e[0m current'
     [[ "$panes_raw" == *"󰩨"* ]] && legend+=$'  \e[1;35m󰩨\e[0m zoomed'
     printf '%s' "$legend"
+}
+
+# render_status — the per-state agent counts for a tmux status segment:
+# colored "⣽ 2 ✓ 1 ○ 3 ❓ 1", only the states that are present, in a fixed
+# order. Read-only: the same snapshot the tree uses, no picker involved.
+render_status() {
+    printf '%s\n' "$pane_statuses" | awk -v sep="$sep" '
+        BEGIN {
+            ESC = sprintf("%c", 27); rst = ESC "[0m"
+            run_c = ESC "[1;33m"; done_c = ESC "[1;32m"; idle_c = ESC "[32m"
+            ask_c = ESC "[1;31m"; wait_c = ESC "[36m"; parked_c = ESC "[2m"
+            dead_c = ESC "[2;31m"
+        }
+        {
+            p = index($0, sep)
+            if (p == 0) next
+            state = substr($0, p + 1)
+            if (state == "running") cr++
+            else if (state == "done") ck++
+            else if (state == "idle") ci++
+            else if (state == "ask") ca++
+            else if (state == "wait") cw++
+            else if (state == "parked") cp++
+            else if (state == "dead") cd++
+        }
+        END {
+            out = ""
+            if (cr) out = out run_c "⣽ " cr rst " "
+            if (ck) out = out done_c "✓ " ck rst " "
+            if (ci) out = out idle_c "○ " ci rst " "
+            if (ca) out = out ask_c "❓ " ca rst " "
+            if (cw) out = out wait_c "⏳ " cw rst " "
+            if (cp) out = out parked_c "⏸ " cp rst " "
+            if (cd) out = out dead_c "✝ " cd rst " "
+            sub(/ $/, "", out)
+            printf "%s", out
+        }'
+}
+
+# The state filter: which agent states the tree and the pickable rows show.
+# TMUX_FZF_PANE_STATE (comma separated) sets it for a run; the switch
+# picker's ctrl-x bind cycles it in place through the cache dir, and that
+# file — when it exists, even empty — wins for the rest of the run.
+state_filter() {
+    local f="${TMUX_FZF_PANE_STATE:-}"
+    [[ -f "$cache_dir/state_filter" ]] && f="$(< "$cache_dir/state_filter")"
+    printf '%s' "$f"
+}
+
+# apply_state_filter — drop every pane whose state is not in the filter, so
+# the tree and the pickable rows show only what was asked for. Panes without
+# a state (plain shells) never match a named filter; an empty filter keeps
+# everything. The flat list and the status counts are not filtered: they are
+# structural and global by nature.
+apply_state_filter() {
+    local flt
+    flt="$(state_filter)"
+    [[ -z "$flt" ]] && return 0
+    panes_raw="$(printf '%s\n' "$panes_raw" | awk -v sep="$sep" -v flt="$flt" '
+        BEGIN {
+            FS = sep
+            n = split(flt, F, ",")
+            for (i = 1; i <= n; i++) if (F[i] != "") keep[F[i]] = 1
+            nst = split(ENVIRON["pane_statuses"], S, "\n")
+            for (is = 1; is <= nst; is++) if (S[is] != "") {
+                p = index(S[is], sep)
+                if (p > 0) st[substr(S[is], 1, p - 1)] = substr(S[is], p + 1)
+            }
+        }
+        NF >= 10 {
+            stt = ($1 in st) ? st[$1] : ""
+            if (stt in keep) print
+        }')"
 }
 
 # ---------------------------------------------------------------------------
@@ -692,6 +778,7 @@ render_fresh() {
     list_for "$query"
     want="$want_list"
     compute_snapshot
+    apply_state_filter
     tree_rows="$(render_tree)"
     picks_rows="$(render_picks)"
     cache_write tree "$tree_rows"
@@ -752,6 +839,48 @@ case "$mode" in
         compute_snapshot
         render_flat
         ;;
+    status)
+        compute_snapshot
+        render_status
+        ;;
+    agents)
+        # the agent pane ids, in the server's own pane order, dead excluded:
+        # the direct-navigation script cycles through this list
+        compute_snapshot
+        printf '%s\n' "$panes_raw" | awk -v sep="$sep" '
+            BEGIN {
+                FS = sep
+                nst = split(ENVIRON["pane_statuses"], S, "\n")
+                for (is = 1; is <= nst; is++) if (S[is] != "") {
+                    p = index(S[is], sep)
+                    if (p > 0) st[substr(S[is], 1, p - 1)] = substr(S[is], p + 1)
+                }
+            }
+            NF >= 10 {
+                stt = ($1 in st) ? st[$1] : ""
+                if (stt != "" && stt != "dead") print $1
+            }'
+        ;;
+    cycle)
+        # advance the in-picker state filter one stop and re-render: the
+        # filter lives in the picker's cache dir, so it survives the reload
+        # and every later refresh keeps it
+        flt="$(state_filter)"
+        case "$flt" in
+            "")         next_flt="ask" ;;
+            "ask")      next_flt="running" ;;
+            "running")  next_flt="done" ;;
+            "done")     next_flt="idle" ;;
+            "idle")     next_flt="dead" ;;
+            "dead")     next_flt="" ;;
+            *)          next_flt="ask" ;;
+        esac
+        if [[ -d "$cache_dir" ]]; then
+            printf '%s\n' "$next_flt" > "$cache_dir/state_filter.tmp" 2>/dev/null \
+                && mv -f "$cache_dir/state_filter.tmp" "$cache_dir/state_filter" 2>/dev/null
+        fi
+        render_fresh
+        ;;
     tick)
         render_tick
         ;;
@@ -762,7 +891,7 @@ case "$mode" in
         render_cached
         ;;
     *)
-        echo "usage: .pane-render refresh|auto|tick [query] | flat" >&2
+        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query]" >&2
         exit 1
         ;;
 esac
