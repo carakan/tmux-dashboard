@@ -190,6 +190,7 @@ if [[ "$STDIN5" == *$'\033[1;31m🔔'* || "$STDIN5" == *$'\033[2;31m🔔'* ]]; t
     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   sidecar ask state rendered"
 else
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL sidecar ask state not rendered"
+    echo "         tree: $(printf '%q' "$STDIN5" | head -c 3000)"
 fi
 if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
     || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
