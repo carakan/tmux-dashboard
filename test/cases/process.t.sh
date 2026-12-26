@@ -42,7 +42,7 @@ STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump" | sed 1d)
 FIRST=$(printf '%s\n' "$STDIN" | sed -n 1p)
 SECOND=$(printf '%s\n' "$STDIN" | sed -n 2p)
 assert_eq "cancel leads the process list" "[cancel]" "$FIRST"
-assert_contains "header stripped, row starts with user" "carakan" "$SECOND"
+assert_contains "header stripped, row starts with user" "$(whoami)" "$SECOND"
 if printf '%s\n' "$STDIN" | grep -q 'COMMAND'; then
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL ps header leaked into the list"
 else
