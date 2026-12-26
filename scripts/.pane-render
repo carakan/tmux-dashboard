@@ -188,21 +188,19 @@ ask_re='do you want|Do you want|yes/no|Yes/no|\[y/N\]|\[y/n\]|\(y/n\)|allow this
 # The sidecar hint expires: a hook that stops firing must not pin ask or
 # running on a pane forever. TMUX_FZF_STATUS_TTL seconds of silence before
 # the capture heuristic takes the pane back.
-_stat_fmt=""
 status_fresh() { # status_fresh <file> — true while the file's mtime is recent
     [[ -f "$1" ]] || return 1
-    local m
-    if [[ -n "$_stat_fmt" ]]; then
-        m=$(stat "$_stat_fmt" "$1" 2>/dev/null) || return 1
-    elif m=$(stat -c %Y "$1" 2>/dev/null); then
-        _stat_fmt="-c %Y"
-    elif m=$(stat -f %m "$1" 2>/dev/null); then
-        _stat_fmt="-f %m"
-    else
-        return 1
-    fi
+    # One portable mtime source first: date -r reads a file's mtime on GNU
+    # and BSD alike; the stat forms are the fallback (GNU -c, BSD -f). A file
+    # whose mtime cannot be read at all counts as stale — the capture
+    # heuristic then owns the pane, which is the safe direction.
+    local m now
+    m=$(date -r "$1" +%s 2>/dev/null) || m=""
+    [[ -n "$m" ]] || m=$(stat -c %Y "$1" 2>/dev/null) || m=""
+    [[ -n "$m" ]] || m=$(stat -f %m "$1" 2>/dev/null) || m=""
     [[ "$m" =~ ^[0-9]+$ ]] || return 1
-    (( $(date +%s) - m <= ${TMUX_FZF_STATUS_TTL:-900} ))
+    now=$(date +%s)
+    (( now - m <= ${TMUX_FZF_STATUS_TTL:-900} ))
 }
 
 # The busy spinner: the frames the running glyph cycles through. The frame
@@ -534,12 +532,14 @@ compute_snapshot() {
                     if [[ -n "$status" ]]; then
                         sf=stale
                         status_fresh "$status_file" && sf=fresh
-                        case "$status" in
-                            working) state=running ;;
-                            ask) state=ask ;;
-                            wait) state=wait ;;
-                            done) state=done ;;
-                        esac
+                        if [[ "$sf" == fresh ]]; then
+                            case "$status" in
+                                working) state=running ;;
+                                ask) state=ask ;;
+                                wait) state=wait ;;
+                                done) state=done ;;
+                            esac
+                        fi
                         [[ -n "${TMUX_FZF_DBG_STATE:-}" ]] \
                             && printf 'DBG %s status=%s fresh=%s state=%s\n' \
                                  "$pid" "$status" "$sf" "$state" >&2

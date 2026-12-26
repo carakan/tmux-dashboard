@@ -200,6 +200,15 @@ else
     if [[ "$m" =~ ^[0-9]+$ ]] && (( $(date +%s) - m <= ${TMUX_FZF_STATUS_TTL:-900} )); then r=fresh; fi
     echo "         probe statc=[$mc] inline-fresh=$r m=[$m] status=[$(cat "$TAS/panes/ops_%5.status")] segment=[$(HOME="$SANDBOX" "$PWD/scripts/.status" 2>&1 | cat -v | tr -d '\n')]"
     echo "         dbg: $(HOME="$SANDBOX" TMUX_FZF_DBG_STATE=1 "$PWD/scripts/.pane-render" agents 2>&1 >/dev/null | tr '\n' '|')"
+    sed -n '/^status_fresh()/,/^}/p' "$PWD/scripts/.pane-render" > "$SANDBOX/sf.sh"
+    . "$SANDBOX/sf.sh"
+    oldf="$SANDBOX/old.status"; freshf="$SANDBOX/fresh.status"
+    echo ask > "$freshf"; echo ask > "$oldf"
+    if date -v-1H +%Y >/dev/null 2>&1; then touch -t "$(date -v-1H +%Y%m%d%H%M)" "$oldf"; else touch -t "$(date -d '1 hour ago' +%Y%m%d%H%M)" "$oldf"; fi
+    r1=stale; r2=stale
+    status_fresh "$freshf" && r1=fresh
+    status_fresh "$oldf" && r2=fresh
+    echo "         sf: freshf=$r1 oldf=$r2 dater=$(date -r "$freshf" +%s 2>&1 | head -1)"
 fi
 if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
     || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
