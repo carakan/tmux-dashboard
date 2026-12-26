@@ -27,6 +27,10 @@ jobs:
              print "PROBE-B:" out a[n];
           }' | sed 's/^/::error::/' || true
           awk 'BEGIN{print "PROBE-C:" VERSION}' | sed 's/^/::error::/' || true
+          # probe D: the real renderer with a fixed HOME
+          mkdir -p /tmp/probehome/dev/authservice
+          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
+            scripts/.pane-render flat ) 2>&1 | grep -E 'htop|w1' | sed 's/^/PROBE-D: /' | sed 's/^/::error::/' || true
           # the log view needs repo rights; annotations do not, so a failure
           # reports itself through them
           grep -n -B1 -A6 '  FAIL ' /tmp/suite.log | sed 's/^/::error::/' || true
