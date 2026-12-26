@@ -195,6 +195,30 @@ const BUSY_MARKS: [&str; 25] = [
     "\u{28df}", "\u{2722}", "\u{2733}", "\u{2736}", "\u{273b}", "\u{273d}", "\u{2726}",
     "esc to interrupt", "Thinking",
 ];
+/// The questions agents print while waiting for an answer. The question
+/// scrolls out of the pane once it is answered, so this self-refreshes
+/// where a sidecar file would stay pinned.
+const ASK_MARKS: [&str; 13] = [
+    "do you want", "Do you want", "yes/no", "Yes/no", "[y/N]", "[y/n]", "(y/n)",
+    "allow this", "Allow this", "approve this", "Approve this",
+    "press enter", "Press Enter",
+];
+/// The sidecar hint expires: a hook that stops firing must not pin ask or
+/// running on a pane forever. Same default as the bash half's status_fresh.
+const STATUS_TTL_SECS: u64 = 900;
+
+fn status_file_fresh(path: &std::path::Path) -> bool {
+    let Ok(md) = std::fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = md.modified() else {
+        return false;
+    };
+    let Ok(elapsed) = modified.elapsed() else {
+        return false;
+    };
+    elapsed.as_secs() <= STATUS_TTL_SECS
+}
 
 fn base_name(s: &str) -> &str {
     match s.rfind('/') {
@@ -510,12 +534,25 @@ fn print_snapshot() -> io::Result<()> {
                             }
                         }
                     }
-                    if state.is_empty() {
-                        let status_file = tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
-                        let status = std::fs::read_to_string(&status_file)
-                            .unwrap_or_default()
-                            .trim()
-                            .to_string();
+                }
+            }
+            if state.is_empty() {
+                // The live pane outranks a sidecar hint: a spinner on screen
+                // is working now whatever a stale file said, and a question
+                // on screen is ask now — the sidecar only fills the gaps.
+                let captured =
+                    tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"]).unwrap_or_default();
+                if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
+                    state = "running".into();
+                } else if ASK_MARKS.iter().any(|m| captured.contains(m)) {
+                    state = "ask".into();
+                } else if !tas_dir.is_empty() {
+                    let status_file = tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
+                    let status = std::fs::read_to_string(&status_file)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    if !status.is_empty() && status_file_fresh(&status_file) {
                         state = match status.as_str() {
                             "working" => "running",
                             "ask" => "ask",
@@ -526,16 +563,9 @@ fn print_snapshot() -> io::Result<()> {
                         .to_string();
                     }
                 }
-            }
-            if state.is_empty() {
-                let captured =
-                    tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"]).unwrap_or_default();
-                state = if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
-                    "running"
-                } else {
-                    "idle"
+                if state.is_empty() {
+                    state = "idle".into();
                 }
-                .to_string();
             }
         }
         if !state.is_empty() {

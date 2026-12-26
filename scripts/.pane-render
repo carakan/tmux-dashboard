@@ -179,6 +179,32 @@ ps_tmp=""
 # so the spaces inside "esc to interrupt" survive as regex text.
 busy_re='⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⣿|⣯|⣷|⣟|✢|✳|✶|✻|✽|✦|esc to interrupt|Thinking'
 
+# The ask vocabulary for the capture heuristic: the questions agents print
+# while waiting for an answer, as one ERE. The question scrolls out of the
+# pane once it is answered, so this self-refreshes where a sidecar file
+# would stay pinned.
+ask_re='do you want|Do you want|yes/no|Yes/no|\[y/N\]|\[y/n\]|\(y/n\)|allow this|Allow this|approve this|Approve this|press enter|Press Enter'
+
+# The sidecar hint expires: a hook that stops firing must not pin ask or
+# running on a pane forever. TMUX_FZF_STATUS_TTL seconds of silence before
+# the capture heuristic takes the pane back.
+_stat_fmt=""
+status_fresh() { # status_fresh <file> — true while the file's mtime is recent
+    [[ -f "$1" ]] || return 1
+    local m
+    if [[ -n "$_stat_fmt" ]]; then
+        m=$(stat "$_stat_fmt" "$1" 2>/dev/null) || return 1
+    elif m=$(stat -c %Y "$1" 2>/dev/null); then
+        _stat_fmt="-c %Y"
+    elif m=$(stat -f %m "$1" 2>/dev/null); then
+        _stat_fmt="-f %m"
+    else
+        return 1
+    fi
+    [[ "$m" =~ ^[0-9]+$ ]] || return 1
+    (( $(date +%s) - m <= ${TMUX_FZF_STATUS_TTL:-900} ))
+}
+
 # The busy spinner: the frames the running glyph cycles through. The frame
 # lives in the cache dir as a counter, so a render and a tick always agree on
 # where the spin is, and the spin keeps its place between two renders.
@@ -493,10 +519,22 @@ compute_snapshot() {
                             [[ "$status" == "wait" ]] && printf 'done\n' > "$status_file"
                         fi
                     fi
-                    if [[ -z "$state" ]]; then
-                        status_file="$tas_dir/panes/${_psess}_${pid}.status"
-                        status=""
-                        [[ -f "$status_file" ]] && status=$(< "$status_file")
+                fi
+            fi
+            if [[ -z "$state" ]]; then
+                # The live pane outranks a sidecar hint: a spinner on screen
+                # is working now whatever a stale file said, and a question
+                # on screen is ask now — the sidecar only fills the gaps.
+                captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                if [[ "$captured" =~ $busy_re ]]; then
+                    state=running
+                elif [[ "$captured" =~ $ask_re ]]; then
+                    state=ask
+                elif [[ -n "$tas_dir" ]]; then
+                    status_file="$tas_dir/panes/${_psess}_${pid}.status"
+                    status=""
+                    [[ -f "$status_file" ]] && status=$(< "$status_file")
+                    if [[ -n "$status" ]] && status_fresh "$status_file"; then
                         case "$status" in
                             working) state=running ;;
                             ask) state=ask ;;
@@ -505,14 +543,7 @@ compute_snapshot() {
                         esac
                     fi
                 fi
-            fi
-            if [[ -z "$state" ]]; then
-                captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
-                if [[ "$captured" =~ $busy_re ]]; then
-                    state=running
-                else
-                    state=idle
-                fi
+                [[ -n "$state" ]] || state=idle
             fi
         fi
         [ -n "$state" ] && pane_statuses+="${pid}${sep}${state}"$'\n'

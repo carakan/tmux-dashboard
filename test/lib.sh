@@ -11,6 +11,10 @@ TESTS_PASS=0
 TESTS_FAIL=0
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/tmux-fzf-test.XXXXXX")"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The rust half resolves its scripts through plugin_dir (TMUX_FZF_DIR or
+# HOME/.tmux/plugins/tmux-fzf). Pin it to the repo so a case never reads a
+# stale installed clone, and never depends on the caller's environment.
+export TMUX_FZF_DIR="$REPO_ROOT"
 STUB_BIN="$SANDBOX/bin"
 export XDG_CACHE_HOME="$SANDBOX/cache"
 # Hermetic HOME: the tmux-agent-status sidecar lives under $HOME/.cache, and a

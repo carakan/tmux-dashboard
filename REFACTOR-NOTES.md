@@ -641,7 +641,30 @@ child process, reload commands included, so the expansion happens per
 keystroke and folds back when the query is cleared. The catalog (item,
 description, sub-options per entry) travels in TMUX_FZF_MENU_CATALOG.
 
+## Twenty-third pass (the live pane outranks the sidecar, 2026-12-26)
+
+A hook-written sidecar that stops firing pinned its last state forever: one
+`ask` from yesterday held the blinking red ❓ on a working agent and hid the
+spinner. Both halves now resolve state in one order — parked, then the timed
+wait, then what the pane shows (spinner → running, question on screen → ask),
+then the sidecar's exact state only while its file is fresh
+(`TMUX_FZF_STATUS_TTL`, default 900s, mtime-based; the bash stat flags are
+probed once because GNU and BSD disagree), then idle. The ask vocabulary
+doubles as a self-refreshing capture heuristic: a question scrolls out of the
+pane once it is answered.
+
+The investigation also exposed an environment leak that had been skewing
+every manual probe: the tool shell exported TMUX_FZF_DIR at the installed
+clone, so the rust half's child `.pane-render` was months-old code while the
+repo was new. test/lib.sh now pins TMUX_FZF_DIR to the repo for every case,
+and the pane and status cases were re-pinned to the new precedence (a done
+sidecar on a busy pane loses to the spinner; the same sidecar on an idle pane
+still replaces inference, glyph and legend included).
+
 ## Empirical facts (verified, do not re-derive)
+- The rust half's fetch() runs `{plugin_dir}/scripts/.pane-render agents`, so
+  a wrong plugin_dir silently swaps the inference under the binary; probe with
+  the env pinned, not assumed.
 - fzf exports FZF_QUERY (and FZF_ACTION, FZF_KEY, …) to every child
   process, which is what makes change:reload generators query-aware.
 - fzf 0.76: `--with-nth` transforms display AND matching; `--nth` restricts

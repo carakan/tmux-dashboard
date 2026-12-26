@@ -179,19 +179,26 @@ ops:0.0
 TAS="$SANDBOX/.cache/tmux-agent-status"
 mkdir -p "$TAS/panes" "$TAS/parked" "$TAS/wait"
 stub_fzf_pick "$SANDBOX/fzf-dump-5"
-printf 'ask\n' > "$TAS/panes/ops_%5.status"    # %5's capture has no spinner, but ask is exact
-printf 'done\n' > "$TAS/panes/dev_%3.status"   # %3's capture shows a spinner - exact state wins
+printf 'ask\n' > "$TAS/panes/ops_%5.status"    # %5's capture has no spinner, so the exact ask shows
+printf 'done\n' > "$TAS/panes/dev_%3.status"   # %3's capture shows a spinner - the spinner wins
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN5=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-5" | sed 1d)
 assert_contains "sidecar ask state rendered" "claude $(printf '\033[1;31m❓\033[0m')" "$STDIN5"
 assert_contains "ops session counts the ask" "$(printf '\033[1m▸ ops\033[0m \033[1;31m❓ 1\033[0m')" "$STDIN5"
 line=$(printf '%s\n' "$STDIN5" | grep 'w3')
-assert_contains "exact done beats spinner inference" "claude $(printf '\033[1;32m✓\033[0m')" "$line"
-ARGV5=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-5" | sed '$d')
+assert_contains "spinner outranks a done sidecar on a busy pane" \
+    "claude $(printf '\033[1;33m⣽\033[0m')" "$line"
+# on an idle pane the same done sidecar is the exact state and replaces
+# inference, glyph and legend included
+printf 'done\n' > "$TAS/panes/ops_%5.status"
+stub_fzf_pick "$SANDBOX/fzf-dump-5b"
+HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN5B=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-5b" | sed 1d)
+assert_contains "sidecar done state rendered on an idle pane" \
+    "claude $(printf '\033[1;32m✓\033[0m')" "$STDIN5B"
+ARGV5=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-5b" | sed '$d')
 assert_contains "legend explains the done glyph" "$(printf '\033[1;32m✓\033[0m done')" "$ARGV5"
-[[ "$line" != *"⣽"* ]] \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   spinner inference suppressed by exact state"; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL inference spinner leaked past sidecar"; }
+printf 'ask\n' > "$TAS/panes/ops_%5.status"
 
 # parked overrides everything, including a working status content
 stub_fzf_pick "$SANDBOX/fzf-dump-6"
@@ -219,7 +226,8 @@ HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   expired wait file removed"; }
 assert_eq "expired wait content rewritten to done" "done" "$(cat "$TAS/panes/dev_%3.status")"
 line=$(printf '%s\n' "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-8" | sed 1d)" | grep 'w3')
-assert_contains "expired wait falls back to done" "claude $(printf '\033[1;32m✓\033[0m')" "$line"
+assert_contains "expired wait leaves the spinner standing on a busy pane" \
+    "claude $(printf '\033[1;33m⣽\033[0m')" "$line"
 rm -rf "$TAS"
 
 # kill keeps the flat "S:W.P: detail" list (with [current] shortcut); the
