@@ -263,6 +263,14 @@ scripts/mru.sh file [<ns>]   # print the log path
 set -g status-right '#($TMUX_FZF_DIR/scripts/.status) %H:%M'
 ```
 
+A theme that builds the status line from a widget list instead of a raw
+`status-right` — tmux-onedark-theme's `@onedark_widgets`, for one — takes the
+call in that list:
+
+```tmux
+set -g @onedark_widgets "#(prefix_highlight) #($TMUX_FZF_DIR/scripts/.status)"
+```
+
 The counts follow the same precedence as the tree: what the pane shows now outranks the sidecar hint, and the sidecar's exact state replaces inference only while it is fresh. It is read-only, and no variable changes its behavior.
 
 ## Fzf Behavior
