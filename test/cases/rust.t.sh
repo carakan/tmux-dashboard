@@ -92,8 +92,13 @@ assert_eq "status summary counts the contract" "$exp" "$got"
 #    bash body does — snapdump dumps them in a stable shape for comparison.
 #    Run the awk side first: it populates the git cache and the wait-expiry
 #    cleanup, and the rust side must read the same state back.
-a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
-b="$("$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
+# two live calls can straddle an agent state flip (a pane going busy between
+# them); retry the pair until it lands on one stable state
+for attempt in 1 2 3 4 5; do
+    a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
+    b="$("$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
+    [ "$a" = "$b" ] && break
+done
 assert_eq "snapshot parity rust vs awk" "$a" "$b"
 
 # 6. the previewer folds long lines to the window width instead of clipping:

@@ -27,7 +27,9 @@ sleep 30 & SLEEP_PID=$!
 cat > "$STUB_BIN/ps" <<PSTUB
 #!/usr/bin/env bash
 printf '%s\n' 'USER             PID  %CPU %MEM    VSZ    RSS TTY      STAT START   TIME COMMAND'
-printf '%s\n' "carakan          $SLEEP_PID   0.0  0.1  12345  6789 pts/0    S    Dec01   0:00 vim notes.md"
+# the user column must be the live user: the same-user branch compares it
+# against whoami, and the runner's user is not carakan
+printf '%s\n' "$(whoami)          $SLEEP_PID   0.0  0.1  12345  6789 pts/0    S    Dec01   0:00 vim notes.md"
 printf '%s\n' 'root             4321  0.0  0.1  12345  6789 ?        S    Dec01   0:00 [kthreadd]'
 PSTUB
 chmod +x "$STUB_BIN/ps"
