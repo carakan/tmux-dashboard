@@ -554,6 +554,9 @@ XDG_CACHE_HOME is not `$HOME/.cache`, so fixtures must be written under
 pane at ✔2/2 from its own transcript.
 
 ## Empirical facts (verified, do not re-derive)
+- Test fixtures never hardcode the user: the process case's ps stub and row
+  assertion pinned `carakan`, but the same-user branch compares the column
+  against `whoami` and the runner's user is `runner`. Use `$(whoami)`.
 - The GitHub ubuntu runners' awk counts CHARACTERS (UTF-8 wide) where this
   machine's mawk counts bytes: any `substr` offset computed from `index()`
   over a multibyte needle (the " · " detail separator) must measure the
