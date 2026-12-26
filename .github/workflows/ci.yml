@@ -36,6 +36,8 @@ jobs:
             bash -x scripts/.pane-render flat ) 2>&1 | grep -c 'function shrink' | sed 's/^/PROBE-H-shrink-count: /' | sed 's/^/::error::/' || true
           ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
             bash -x scripts/.pane-render flat ) 2>&1 | grep -m1 'awk -v sep' | cut -c1-220 | sed 's/^/PROBE-H-argv: /' | sed 's/^/::error::/' || true
+          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
+            tmux list-panes -a -F x ) 2>&1 | grep -E 'htop|vim' | head -3 | cat -A | cut -c1-200 | sed 's/^/PROBE-I: /' | sed 's/^/::error::/' || true
           # the log view needs repo rights; annotations do not, so a failure
           # reports itself through them
           grep -n -B1 -A6 '  FAIL ' /tmp/suite.log | sed 's/^/::error::/' || true
