@@ -195,12 +195,10 @@ else
     echo "         statc=$(stat -c %Y "$TAS/panes/ops_%5.status" 2>&1) cap3=$(cat "$SANDBOX/.cap3" 2>/dev/null) cap1=$(tmux capture-pane -p -t %3 -S -5 2>&1 | head -1)"
     echo "         agents: $(HOME="$SANDBOX" "$PWD/scripts/.pane-render" agents 2>&1 | cut -d"$(printf '\037')" -f1,5 | tr '\n' ' ') files: $(ls "$TAS/panes" | tr '\n' ' ')"
     echo "         trace: $(HOME="$SANDBOX" bash -x "$PWD/scripts/.pane-render" agents 2>&1 | grep -n 'ops_%5\|status=' | grep -i 'ops_%5\|status' | tail -6 | tr '\n' '|')"
-    mc=$(stat -c %Y "$TAS/panes/ops_%5.status" 2>&1); mf=$(stat -f %m "$TAS/panes/ops_%5.status" 2>&1)
-    echo "         statc=[$mc] statf=[$mf] now=[$(date +%s)] ttl=[${TMUX_FZF_STATUS_TTL:-900}] bash=$BASH_VERSION"
+    mc=$(stat -c %Y "$TAS/panes/ops_%5.status" 2>&1)
     m=$(stat -c %Y "$TAS/panes/ops_%5.status" 2>/dev/null); r=stale
     if [[ "$m" =~ ^[0-9]+$ ]] && (( $(date +%s) - m <= ${TMUX_FZF_STATUS_TTL:-900} )); then r=fresh; fi
-    echo "         inline-fresh=$r m=[$m] status=[$(cat "$TAS/panes/ops_%5.status")]"
-    echo "         segment: $(HOME="$SANDBOX" "$PWD/scripts/.status" 2>&1 | cat -v | tr -d '\n')"
+    echo "         probe statc=[$mc] inline-fresh=$r m=[$m] status=[$(cat "$TAS/panes/ops_%5.status")] segment=[$(HOME="$SANDBOX" "$PWD/scripts/.status" 2>&1 | cat -v | tr -d '\n')]"
 fi
 if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
     || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
