@@ -33,6 +33,20 @@ case "$STDIN" in
 esac
 assert_eq "the list itself is untouched" "1" "$ok"
 assert_contains "entries carry dim descriptions" "switch, new, rename, detach, kill" "$STDIN"
+# the cancel row appears once, and the invisible unit separator is padded so
+# the description never sits glued to the title
+gen_sep=$'\x1f'
+gen_esc=$(printf '\033')
+case "$(printf '%s\n' "$STDIN" | grep -c '^\[cancel\]')" in
+    1) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "the menu offers cancel once" "1" "$ok"
+case "$STDIN" in
+    *"session$gen_sep"*" ${gen_esc}[2m"switch,*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "titles and descriptions are separated" "1" "$ok"
 case "$(cat "$SANDBOX/fzf-dump")" in
     *--preview=*) bad=1 ;;
     *) bad= ;;

@@ -14,7 +14,8 @@ fi
 if [[ ! -z "$TMUX_FZF_MENU" ]]; then
     items_origin+=$'\nmenu'
 fi
-items_origin+=$'\n[cancel]'
+# The cancel row is the generator's own: .menu-gen appends it last on every
+# frame, so the catalog must not carry a second one.
 # Quicksilver lines: the feature, a unit separator, then a dim one-line
 # description of the sub-options the entry opens. The description rides on
 # the line, so the query matches it too — typing "detach" expands the
