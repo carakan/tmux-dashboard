@@ -73,3 +73,77 @@ promised; the list is a backlog, ordered by value per unit of risk.
 12. Nothing structural: the option-sharing and `FZF_DEFAULT_OPTS` guidance
     this repo documents is all fzf exposes that is useful here. Re-check only
     when fzf adds a native agent-aware feature.
+
+## From C0rWin/paneboard
+
+A Go daemon-plus-popup ("an inbox for the coding agents running in your
+tmux") that reads the transcripts agents already write to disk — no hooks, no
+wrappers — and shows status, plan, cost, git and PR state per session. It is
+not vendored here: the port is a re-implementation in this repo's bash/rust
+grain, event-driven and read-only like everything else. Entries 13–20, value
+per risk first; 13 gates 20.
+
+13. **Transcript-derived state, plan and progress.** Its per-agent adapters
+    (omp, claude, opencode, pi) derive status, the agent's plan with the
+    current step, the tool running now, the last reply, subagents and cost
+    from the transcript on disk, pick up sessions running before install, and
+    show `unknown` with the unrecognized record types instead of guessing
+    when a format changes. Worth copying: this repo's state is a
+    capture-pane heuristic with a sidecar in front, and entry 1 wants exactly
+    this published signal — paneboard is a working reference parser, and its
+    omp adapter reads the same todo replay the tasks lines already parse.
+    Copy: extend the sidecar contract to a v2 `state<US>detail` written by
+    adapters, keep the heuristic as the fallback, and let the board show plan
+    and progress from the detail field.
+14. **A stuck state with process judgment.** It separates stuck from working:
+    a tool call with no result for too long, three tool errors in a row, a
+    model gone silent — and a long tool call is judged by its processes: one
+    still using CPU stays working, one with no CPU and no network for ten
+    minutes is stuck. Worth copying: today a hung build and a busy build both
+    wear ⣽, and a silently dead agent reads as working until its sidecar
+    expires. Copy: the snapshot already forks for the capture; add a CPU and
+    network check over the pane's process tree (`ps`) plus a re-skinable
+    stuck glyph in both halves.
+15. **Collision and leftover-work marks.** It warns when two agents edit the
+    same file, even from different worktrees of one repository, and marks —
+    or escalates to "needs you" — a finished session that left work
+    uncommitted or unpushed. Worth copying: a fresh ✓ today means "a turn
+    ended", not "a turn ended safely"; a dirty tree under a done mark hides
+    work that will be lost. Copy: `git status --porcelain` plus ahead/behind
+    per agent pane at snapshot time, a set intersection across panes for
+    collisions, and a ⚠ suffix on the done glyph (or a done→ask escalation
+    behind an opt-in) from the same data.
+16. **Scrollback search across every pane.** `f` greps the scrollback of all
+    panes and jumps to the match in copy mode. Worth copying: the pickers
+    search names and commands, never what the agents printed — "which pane
+    said that error" is manual today. Copy: a scripts/search.sh that fzf-greps
+    `capture-pane -p -S -<n>` across panes and on pick switches the client and
+    searches forward in copy mode; a menu entry and a key, no daemon.
+17. **Per-session snooze.** `z` mutes a session for half an hour or a stated
+    duration; snoozed sessions drop out of the notifications and the counters
+    until the deadline. Worth copying: an agent parked on purpose still counts
+    in the segment and still rings. Copy: an expiry timestamp in a cache file
+    next to the sidecars (its snoozes.json is the shape), honored by the
+    tree, the segment and the notification hooks exactly like parked.
+18. **Broadcast replies to marked sessions.** `space` marks sessions, `r`
+    writes one message to all of them; a session with a dialog open or a
+    half-typed draft is skipped and stays marked so nothing is answered by
+    accident. Worth copying: agent-send.sh addresses one agent, so answering
+    four waiting agents is four trips. Copy: a multi-target agent-send.sh plus
+    board-side marking; the draft-skip rule ports as-is — read the pane's
+    input before sending.
+19. **Phone push on the transitions that matter.** It pushes over ntfy or
+    Telegram when a session needs attention. Worth copying: the desktop
+    notification path (alert-silence → tmux-bell-notify) covers silence only;
+    a finished agent three rooms away rings nothing. Copy: a scripts/push.sh
+    reading an ntfy topic or a telegram token and chat from the tmux
+    environment, called from the same hook that fires the desktop
+    notification — event-driven, no polling.
+20. **Cost and waiting reports.** `paneboard report [day|week|Nd]` breaks
+    cost, tokens, time spent waiting for the human and stuck counts down by
+    agent and repository, and lists the questions agents asked more than once
+    with where they came from and the last answer sent. Worth copying: quota
+    covers provider limits only; the agentic-work costs (wall time, waiting,
+    repetition) are invisible. Copy: an agent-hub.sh report over the MRU log
+    plus the transcript adapters of 13; the repeated-question mining needs
+    those adapters, hence last.
