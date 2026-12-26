@@ -559,6 +559,8 @@ render_flat() {
         st = ($1 in stat) ? stat[$1] : ""
         g = state_glyph(st)
         tail = $8
+        if (ENVIRON["TMUX_FZF_ROW_DBG"] != "")
+            printf "ROW8=[%s]\nROW9=[%s]\nNF=%d\n", $8, $9, NF > "/dev/stderr"
         p = index(tail, " · ")
         # the detail starts with the raw tmux command (node/…), which the
         # agent name replaced above — strip either form before the body

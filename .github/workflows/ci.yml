@@ -29,8 +29,8 @@ jobs:
           awk 'BEGIN{print "PROBE-C:" VERSION}' | sed 's/^/::error::/' || true
           # probe D: the real renderer with a fixed HOME
           mkdir -p /tmp/probehome/dev/authservice
-          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome TMUX_FZF_SHRINK_DBG=1;
-            scripts/.pane-render flat ) 2>&1 | grep -E 'SHRINK|htop|vim' | head -20 | cat -v | sed 's/^/PROBE-D: /' | sed 's/^/::error::/' || true
+          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome TMUX_FZF_SHRINK_DBG=1 TMUX_FZF_ROW_DBG=1;
+            scripts/.pane-render flat ) 2>&1 | grep -E 'SHRINK|ROW|htop|vim' | head -24 | cat -v | sed 's/^/PROBE-D: /' | sed 's/^/::error::/' || true
           awk 'BEGIN{print "PROBE-G:[" ENVIRON["TMUX_FZF_PANE_PATH_STYLE"] "] HOME=[" ENVIRON["HOME"] "]"}' | sed 's/^/::error::/' || true
           ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
             bash -x scripts/.pane-render flat ) 2>&1 | grep -c 'function shrink' | sed 's/^/PROBE-H-shrink-count: /' | sed 's/^/::error::/' || true
