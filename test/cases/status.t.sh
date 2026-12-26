@@ -11,26 +11,25 @@ export HOME="$SANDBOX"   # no real sidecar leaks in
 out=$("$REPO_ROOT/scripts/.status")
 assert_contains "running count shown" "$(printf '\033[1;33m⣽ 1\033[0m')" "$out"
 assert_contains "idle count shown as a circle" "$(printf '\033[32m○ 1\033[0m')" "$out"
-case "$out" in
-    *'✓'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a done count without a sidecar done" ;;
-    *)     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   no done count without a sidecar done" ;;
-esac
+# regression: a frozen spinner is a remnant of a finished turn, not a working
+# one — the finished icon appears even without a sidecar
+assert_contains "a frozen spinner reads as done" "$(printf '\033[1;32m✓ 1\033[0m')" "$out"
 
-# the sidecar's exact done adds its own count on a pane inference calls idle;
-# on a busy pane the live spinner outranks it, because a spinner on screen is
-# working now whatever a stale file said
+# the sidecar's exact done is a finished turn and adds its own count even on a
+# pane whose last output lines still hold spinner remnants from that turn —
+# a finished turn must not read as working
 TAS="$SANDBOX/.cache/tmux-agent-status"
 mkdir -p "$TAS/panes"
 printf 'done\n' > "$TAS/panes/dev_%3.status"
 out2=$("$REPO_ROOT/scripts/.status")
-assert_contains "busy pane outranks a done sidecar" "$(printf '\033[1;33m⣽ 1\033[0m')" "$out2"
+assert_contains "a done sidecar counts bold" "$(printf '\033[1;32m✓ 2\033[0m')" "$out2"
 case "$out2" in
-    *'✓'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a done sidecar on a busy pane" ;;
-    *)     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the spinner outranks a done sidecar" ;;
+    *'⣽'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL spinner remnants masked a finished turn" ;;
+    *)     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   spinner remnants do not mask a done sidecar" ;;
 esac
 printf 'done\n' > "$TAS/panes/ops_%5.status"
 out3=$("$REPO_ROOT/scripts/.status")
-assert_contains "sidecar done count shown bold" "$(printf '\033[1;32m✓ 1\033[0m')" "$out3"
+assert_contains "sidecar done counts every tracked pane" "$(printf '\033[1;32m✓ 3\033[0m')" "$out3"
 case "$out3" in
     *'○'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the idle inference leaked past the sidecar" ;;
     *)     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   exact state replaces inference on an idle pane" ;;
@@ -51,6 +50,18 @@ case "$out4" in
     *'○'*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale ask falls back to inference" ;;
     *)     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL stale ask neither pinned nor fell back" ;;
 esac
+# regression: the original bug — a stale ask on a pane that is working now
+# must not pin the bell; the spinner on screen wins once the hint expires
+printf 'ask\n' > "$TAS/panes/dev_%3.status"
+touch -t "$old" "$TAS/panes/dev_%3.status"
+rm -f "$TAS/panes/ops_%5.status"
+out4b=$("$REPO_ROOT/scripts/.status")
+case "$out4b" in
+    *'🔔'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned a working pane" ;;
+    *'⣽ 1'*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale ask yields the spinner on a working pane" ;;
+    *)      TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask lost the spinner too" ;;
+esac
+rm -f "$TAS/panes/dev_%3.status"
 printf 'ask\n' > "$TAS/panes/ops_%5.status"
 # the bell pulses: two consecutive refreshes alternate bold and dim, so the
 # status bar never sits there lit forever; the count is the same in both

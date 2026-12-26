@@ -522,15 +522,12 @@ compute_snapshot() {
                 fi
             fi
             if [[ -z "$state" ]]; then
-                # The live pane outranks a sidecar hint: a spinner on screen
-                # is working now whatever a stale file said, and a question
-                # on screen is ask now — the sidecar only fills the gaps.
-                captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
-                if [[ "$captured" =~ $busy_re ]]; then
-                    state=running
-                elif [[ "$captured" =~ $ask_re ]]; then
-                    state=ask
-                elif [[ -n "$tas_dir" ]]; then
+                # A fresh sidecar is an exact lifecycle report and beats the
+                # capture: the pane's last lines can still hold spinner
+                # remnants from a turn that already finished, and a finished
+                # turn must not read as working. A stale one says nothing —
+                # then what the pane shows wins.
+                if [[ -n "$tas_dir" ]]; then
                     status_file="$tas_dir/panes/${_psess}_${pid}.status"
                     status=""
                     [[ -f "$status_file" ]] && status=$(< "$status_file")
@@ -541,6 +538,28 @@ compute_snapshot() {
                             wait) state=wait ;;
                             done) state=done ;;
                         esac
+                    fi
+                fi
+                if [[ -z "$state" ]]; then
+                    captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                    if [[ "$captured" =~ $busy_re ]]; then
+                        # A spinner that is not moving is a remnant of a turn
+                        # that already finished: re-sample once, because a
+                        # running TUI rotates its braille frame between
+                        # samples and a frozen one does not. A finished turn
+                        # must read as the finished icon, not the spinner.
+                        first=$captured
+                        sleep 0.35
+                        captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                        if [[ "$captured" == "$first" ]]; then
+                            state=done
+                        elif [[ "$captured" =~ $busy_re ]]; then
+                            state=running
+                        else
+                            state=done
+                        fi
+                    elif [[ "$captured" =~ $ask_re ]]; then
+                        state=ask
                     fi
                 fi
                 [[ -n "$state" ]] || state=idle

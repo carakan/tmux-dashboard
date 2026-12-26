@@ -95,11 +95,20 @@ case "\$1" in
           printf '%%2%sdev:2.2%sdev%s2%sw2%shtop%s0%shtop · $HOME/dev/authservice [80x24]%s$HOME/dev/authservice%s5013\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
           printf '%%3%sdev:2.3%sdev%s3%sw3%sclaude%s0%sclaude · ~/w3 [80x24] ●%s~/w3%s5014\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
           printf '%%5%sops:0.1%sops%s0%sw0%snode%s0%sclaude · ~/ops-wt [80x24] 󰩨%s~/ops-wt%s5015\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
-          printf '%%4%sops:0.0%sops%s0%sw0%szsh%s0%szsh · ~/ops [80x24]%s~/ops%s5016\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
+          printf '%%4%sops:0.0%sops%s0%sw0%sclaude%s0%sclaude · ~/ops [80x24]%s~/ops%s5016\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
       fi ;;
   capture-pane)
       case "\$*" in
-        *%3*) printf '⣽ thinking\nesc to interrupt\n' ;;
+        # %3's spinner rotates on every capture, so a re-sample sees motion;
+        # %4's is frozen: a remnant of a turn that already finished
+        *%3*) c=0
+              [ -f "$SANDBOX/.cap3" ] && c=\$(<"$SANDBOX/.cap3")
+              c=\$((c+1)); echo "\$c" > "$SANDBOX/.cap3"
+              case \$((c % 4)) in
+                0) f='⣽' ;; 1) f='⣾' ;; 2) f='⣻' ;; *) f='⣟' ;;
+              esac
+              printf '%s thinking\nesc to interrupt\n' "\$f" ;;
+        *%4*) printf '⣾ thinking\nesc to interrupt\n' ;;
         *-ep*) echo "CAPTURED:\$*" ;;
         *) : ;;
       esac ;;
@@ -127,6 +136,7 @@ STUB
     cat > "$STUB_BIN/ps" <<'PSTUB'
 #!/usr/bin/env bash
 printf '  5015  4800 S node /usr/local/bin/claude --resume\n'
+printf '  5016  4802 S claude --resume\n'
 printf '  5014  4801 S claude --resume\n'
 printf '  5021  5014 S bash -c rg -n pattern src\n'
 printf '  5022  5014 R node server.js\n'

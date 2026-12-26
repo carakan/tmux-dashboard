@@ -677,7 +677,24 @@ pane running the case is busy), so it now installs the stub server up front;
 and cleanup.t.sh's fixture taught us to keep fixtures inside the case sandbox,
 never a shared path.
 
+## Twenty-fifth pass (the finished icon again, 2026-12-26)
+
+Shipping "the live pane outranks the sidecar" broke the finished icon: a
+finished turn leaves its spinner frame in the last output lines, and a capture
+that outranks everything reads those remnants as working, so a done pane wore
+⣽ and the ✓ disappeared. The capture was outranking not stale sidecars — the
+TTL already handles those — but fresh ones, which are the exact truth. The
+precedence is now: fresh sidecar exact state wins; a stale sidecar says nothing
+and the capture takes over; and a capture busy match is re-sampled once after
+0.35s because a running TUI rotates its braille frame while a frozen remnant
+does not — frozen means the finished icon, rotating means working.
+
+The stub server gained the distinction: %3's spinner rotates on every capture,
+%4's is frozen, so both branches have a case behind them.
+
 ## Empirical facts (verified, do not re-derive)
+- A finished agent turn leaves its spinner frame on screen; a single capture
+  cannot tell it from a running turn, but two captures 0.35s apart can.
 - The rust half's fetch() runs `{plugin_dir}/scripts/.pane-render agents`, so
   a wrong plugin_dir silently swaps the inference under the binary; probe with
   the env pinned, not assumed.

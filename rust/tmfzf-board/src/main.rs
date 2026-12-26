@@ -537,17 +537,14 @@ fn print_snapshot() -> io::Result<()> {
                 }
             }
             if state.is_empty() {
-                // The live pane outranks a sidecar hint: a spinner on screen
-                // is working now whatever a stale file said, and a question
-                // on screen is ask now — the sidecar only fills the gaps.
-                let captured =
-                    tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"]).unwrap_or_default();
-                if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
-                    state = "running".into();
-                } else if ASK_MARKS.iter().any(|m| captured.contains(m)) {
-                    state = "ask".into();
-                } else if !tas_dir.is_empty() {
-                    let status_file = tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
+                // A fresh sidecar is an exact lifecycle report and beats the
+                // capture: the pane's last lines can still hold spinner
+                // remnants from a turn that already finished, and a finished
+                // turn must not read as working. A stale one says nothing —
+                // then what the pane shows wins.
+                if !tas_dir.is_empty() {
+                    let status_file =
+                        tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
                     let status = std::fs::read_to_string(&status_file)
                         .unwrap_or_default()
                         .trim()
@@ -561,6 +558,31 @@ fn print_snapshot() -> io::Result<()> {
                             _ => "",
                         }
                         .to_string();
+                    }
+                }
+                if state.is_empty() {
+                    let captured =
+                        tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
+                            .unwrap_or_default();
+                    if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
+                        // A spinner that is not moving is a remnant of a turn
+                        // that already finished: re-sample once, because a
+                        // running TUI rotates its braille frame between
+                        // samples and a frozen one does not.
+                        let first = captured.clone();
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                        let captured =
+                            tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
+                                .unwrap_or_default();
+                        if captured == first {
+                            state = "done".into();
+                        } else if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
+                            state = "running".into();
+                        } else {
+                            state = "done".into();
+                        }
+                    } else if ASK_MARKS.iter().any(|m| captured.contains(m)) {
+                        state = "ask".into();
                     }
                 }
                 if state.is_empty() {
