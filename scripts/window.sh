@@ -18,13 +18,19 @@ else
     windows=$(tmux list-windows $window_filter -F "#S:#{window_index}: $TMUX_FZF_WINDOW_FORMAT")
 fi
 
+mru="$CURRENT_DIR/mru.sh"
+
 if [[ -z "$1" ]]; then
-    action=$(printf "switch\nlink\nmove\nswap\nrename\nkill\n[cancel]" | fzf --header 'Select an action.')
+    ftr="$("$mru" footer window-action)"
+    action=$(printf "switch\nlink\nmove\nswap\nrename\nkill\n[cancel]" |
+        "$mru" suggest window-action |
+        fzf --header 'Select an action.' ${ftr:+--footer="$ftr"})
 else
     action="$1"
 fi
 
 [[ "$action" == "[cancel]" || -z "$action" ]] && exit
+"$mru" record window-action "$action"
 if [[ "$action" == "link" || "$action" == "move" ]]; then
     # link-window and move-window differ only in the tmux subcommand: one
     # picker pass, then "$action"-window. (The old branches each computed a
@@ -34,8 +40,12 @@ if [[ "$action" == "link" || "$action" == "move" ]]; then
     cur_ses="${cur_ses#\[}"
     cur_ses="${cur_ses%%]*}"
     windows=$(echo "$windows" | grep -v "^$cur_ses")
-    src_win_origin=$(printf "%s\n[cancel]" "$windows" | fzf --header 'Select source window.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
+    ftr="$("$mru" footer window)"
+    src_win_origin=$(printf "%s\n[cancel]" "$windows" |
+        "$mru" suggest window |
+        fzf --header 'Select source window.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}" ${ftr:+--footer="$ftr"})
     [[ "$src_win_origin" == "[cancel]" || -z "$src_win_origin" ]] && exit
+    [ -n "$src_win_origin" ] && "$mru" record window "$src_win_origin"
     src_win="${src_win_origin%%: *}"
     tmux "$action"-window -a -s "$src_win" -t "$cur_ses"
 else
@@ -44,8 +54,12 @@ else
     else
         fzf_header=(--header 'Select target window.')
     fi
+    ftr="$("$mru" footer window)"
     if [[ "$action" != "switch" ]]; then
-        target_origin=$(printf "[current]\n%s\n[cancel]" "$windows" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
+        target_origin=$(printf "[current]\n%s\n[cancel]" "$windows" |
+            "$mru" suggest window |
+            fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_OPTIONS[@]}" ${ftr:+--footer="$ftr"})
+        [ -n "$target_origin" ] && [ "$target_origin" != "[cancel]" ] && "$mru" record window "$target_origin"
         # prefix splice: & in a window name is the matched text in both sed
         # and ${var/pat/repl}
         if [[ "$target_origin" == "[current]"* ]]; then
@@ -55,7 +69,10 @@ else
         if [ "$(tmux_fzf_include_current "$TMUX_FZF_SWITCH_CURRENT_WINDOW")" = "0" ]; then
             windows=$(echo "$windows" | grep -v "^$current_window")
         fi
-        target_origin=$(printf "%s\n[cancel]" "$windows" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
+        target_origin=$(printf "%s\n[cancel]" "$windows" |
+            "$mru" suggest window |
+            fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_OPTIONS[@]}" ${ftr:+--footer="$ftr"})
+        [ -n "$target_origin" ] && [ "$target_origin" != "[cancel]" ] && "$mru" record window "$target_origin"
     fi
     [[ "$target_origin" == "[cancel]" || -z "$target_origin" ]] && exit
     target=$(echo "$target_origin" | sed 's/: .*//')

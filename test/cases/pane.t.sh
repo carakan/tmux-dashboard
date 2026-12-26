@@ -8,7 +8,8 @@
 sep=$'\x1f'
 
 stub_tmux
-printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"   # %2 newest, %0 oldest, %3-%5 never used
+mkdir -p "$XDG_CACHE_HOME/tmux-fzf-mru"
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"   # %2 newest, %0 oldest, %3-%5 never used
 stub_fzf_pick "$SANDBOX/fzf-dump" 5   # picks line 5: dev:2.3, pane %3
 
 cd "$REPO_ROOT"
@@ -101,11 +102,11 @@ printf '%s\n' "$STDIN" | grep -q 'tail -f /var/log' \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   subprocesses beyond cap hidden"; }
 
 # The pick (fzf returned line 4 = dev:2.3) was recorded as its pane_id
-assert_eq "pick recorded" "%3" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-pane-mru")"
+assert_eq "pick recorded" "%3" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-mru/pane")"
 
 # TMUX_FZF_MRU=0: plain list order (the list-panes row order), still a tree
 stub_fzf_pick "$SANDBOX/fzf-dump-2"
-rm -f "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+rm -f "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "MRU=0 restores list order" \
 "dev:2.1
@@ -130,7 +131,7 @@ assert_contains "MRU=0 marks tmux's last pane" "$(printf '\033[1;33m\357\201\240
 # TMUX_FZF_SWITCH_CURRENT: the current pane re-enters by its own rank (w1 is
 # the oldest ranked pane, so it lands after w0)
 stub_fzf_pick "$SANDBOX/fzf-dump-3"
-printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 TMUX_FZF_SWITCH_CURRENT=1 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "SWITCH_CURRENT re-includes the current pane" \
 "dev:2.2
@@ -151,7 +152,7 @@ ops:0.0
 # TMUX_FZF_SWITCH_CURRENT_PANE=1 (global unset): the per-entity override
 # re-includes the current pane exactly like the global does (same tree).
 stub_fzf_pick "$SANDBOX/fzf-dump-3b"
-printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 TMUX_FZF_SWITCH_CURRENT_PANE=1 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "SWITCH_CURRENT_PANE=1 re-includes the current pane" \
 "dev:2.2
@@ -336,7 +337,7 @@ assert_eq "preview skips cancel" "" "$out"
 # one. With %2 as the newest entry that is dev:2.2 — the tree marks it with
 # ↩ and the picker opens with the cursor on its row, so Enter goes back
 # where the user was.
-printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 stub_fzf_pick "$SANDBOX/fzf-dump-17"
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV17=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-17")
@@ -349,7 +350,7 @@ assert_contains "the board refreshes on its own" "every(2):reload(" "$ARGV17"
 # A query turns the tree into the pickable rows: one line per pane, MRU
 # ordered, without the session and window headers and without the subprocess
 # lines — only rows that jump somewhere.
-printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 PICKS=$("$PWD/scripts/.pane-render" auto "claude" 2>/dev/null)
 assert_eq "picks list holds only pickable panes" \
 "dev:2.2
@@ -477,10 +478,10 @@ field3_ok "$PICKS25" \
 # The MRU records pane ids only: enter on [cancel] exits before the record,
 # so the file keeps its previous content. The id must be one the stub tmux
 # lists — pane.sh prunes dead panes from the log on every open.
-printf '%%4\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+printf '%%4\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 stub_fzf_pick "$SANDBOX/fzf-dump-26"
 STUB_FZF_PICK_GREP='^\[cancel\]' "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
-assert_eq "cancel records no MRU entry" "%4" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-pane-mru")"
+assert_eq "cancel records no MRU entry" "%4" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-mru/pane")"
 
 # The tick and the cache: a tick re-renders the cached list with the spinner
 # moved on and never touches tmux; an auto render serves the cache while it

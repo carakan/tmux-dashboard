@@ -47,6 +47,135 @@ struct Buf {
     preview: String,
 }
 
+// MRU state lives in the same per-namespace append-only logs the bash half
+// writes: one key per line, newest last. record is a single O_APPEND write,
+// top aggregates counts and recency from one read pass, prune dedupes keeping
+// the newest occurrence and caps the log. The pane liveness filter stays on
+// the bash side because it needs tmux; everything here is file-state only.
+fn mru_dir() -> std::path::PathBuf {
+    let base = std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".cache"))
+                .unwrap_or_default()
+        });
+    base.join("tmux-fzf-mru")
+}
+
+fn mru_ns(ns: &str) -> String {
+    ns.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn mru_path(ns: &str) -> std::path::PathBuf {
+    mru_dir().join(mru_ns(ns))
+}
+
+fn mru_top_rows(text: &str) -> Vec<(u64, String)> {
+    let mut map: std::collections::HashMap<String, (u64, usize)> = Default::default();
+    let total = text.lines().count();
+    for (i, line) in text.lines().enumerate() {
+        let entry = map.entry(line.to_string()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = i;
+    }
+    let mut rows: Vec<(u64, usize, String)> = map
+        .into_iter()
+        .map(|(k, (c, last))| (c, total - 1 - last, k))
+        .collect();
+    // count desc, then recency, then key: the same order the awk/sort fallback
+    // produces under LC_ALL=C
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    rows.into_iter().map(|(c, _, k)| (c, k)).collect()
+}
+
+fn mru_cmd(args: Vec<String>) -> io::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    let ns = args.get(1).map(String::as_str).unwrap_or("pane");
+    match sub {
+        "record" => {
+            let key = args.get(2).cloned().unwrap_or_default();
+            if std::env::var("TMUX_FZF_MRU").as_deref() == Ok("0") || key.is_empty() {
+                return Ok(());
+            }
+            std::fs::create_dir_all(mru_dir())?;
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(mru_path(ns))?;
+            writeln!(file, "{key}")?;
+        }
+        "last" => {
+            let text = std::fs::read_to_string(mru_path(ns)).unwrap_or_default();
+            if let Some(line) = text.lines().last() {
+                println!("{line}");
+            }
+        }
+        "top" => {
+            let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let text = std::fs::read_to_string(mru_path(ns)).unwrap_or_default();
+            let rows = mru_top_rows(&text);
+            let rows = if n > 0 { &rows[..n.min(rows.len())] } else { &rows[..] };
+            for (count, key) in rows {
+                println!("{count}\x1f{key}");
+            }
+        }
+        "footer" => {
+            let text = std::fs::read_to_string(mru_path(ns)).unwrap_or_default();
+            if let Some(line) = text.lines().last().filter(|l| !l.is_empty()) {
+                // byte-for-byte the same prefix `cut -c1-48` would emit
+                let bytes = line.as_bytes();
+                let mut out: Vec<u8> = Vec::with_capacity(9 + bytes.len().min(48));
+                out.extend_from_slice("★ last: ".as_bytes());
+                out.extend_from_slice(&bytes[..bytes.len().min(48)]);
+                io::stdout().write_all(&out)?;
+            }
+        }
+        "prune" => {
+            let cap: usize = if ns == "pane" { 200 } else { 500 };
+            let text = std::fs::read_to_string(mru_path(ns)).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            let mut seen: std::collections::HashSet<String> = Default::default();
+            let mut keep: Vec<usize> = Vec::new();
+            let mut i = lines.len();
+            let mut n = 0;
+            while i > 0 && n < cap {
+                i -= 1;
+                if seen.contains(lines[i]) {
+                    continue;
+                }
+                seen.insert(lines[i].to_string());
+                keep.push(i);
+                n += 1;
+            }
+            keep.sort_unstable();
+            let mut out = String::new();
+            for i in keep {
+                out.push_str(lines[i]);
+                out.push('\n');
+            }
+            std::fs::write(mru_path(ns), out)?;
+        }
+        "file" => println!("{}", mru_path(ns).display()),
+        other => {
+            eprintln!("tmfzf-board mru: unknown subcommand '{other}'");
+            std::process::exit(2);
+        }
+    }
+    Ok(())
+}
+
 /// Read the bash contract; `None` when the producer could not run at all.
 fn fetch() -> Option<Vec<Agent>> {
     // TMUX_FZF_AGENTS_SNAPSHOT reads a captured snapshot instead of asking the
@@ -589,6 +718,7 @@ fn usage() {
          status  one-shot state summary in plain text\n\
          \x20       segment  colored status-segment line (status-bar contract)\n\
          \x20       parse-claude / parse-codex  quota JSON on stdin -> TSV lines\n\
+         \x20       mru record|last|top|footer|prune|file [<ns>]  picker recency logs\n\
          \n\
          reads the bash contract `$TMUX_FZF_DIR/scripts/.pane-render agents`; the\n\
          plugin's agent detection and state inference stay in bash."
@@ -606,6 +736,9 @@ fn main() -> io::Result<()> {
         Some("segment") => return print_segment(),
         Some("parse-claude") => return parse_claude(),
         Some("parse-codex") => return parse_codex(),
+        Some("mru") => {
+            return mru_cmd(std::env::args().skip(2).collect::<Vec<String>>())
+        }
         Some("--help") | Some("-h") | Some("help") => {
             usage();
             return Ok(());
@@ -976,6 +1109,30 @@ mod tests {
         assert_eq!(env_style("IDLE", "32"), "\u{1b}[32m");
         unsafe { std::env::remove_var("TMUX_FZF_COLOR_IDLE") };
         assert_eq!(env_style("IDLE", "32"), "\u{1b}[32m");
+    }
+
+    #[test]
+    fn mru_top_orders_by_count_then_recency() {
+        let text = "a\nb\na\nc\na\n";
+        let rows = mru_top_rows(text);
+        assert_eq!(rows[0], (3, "a".to_string()));
+        // tie on count: the more recent use wins (c after b)
+        assert_eq!(rows[1], (1, "c".to_string()));
+        assert_eq!(rows[2], (1, "b".to_string()));
+    }
+
+    #[test]
+    fn mru_roundtrip_through_the_files() {
+        let dir =
+            std::env::temp_dir().join(format!("tmfzf-mru-test-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &dir) };
+        mru_cmd(vec!["record".into(), "unittest".into(), "alpha".into()]).ok();
+        mru_cmd(vec!["record".into(), "unittest".into(), "beta".into()]).ok();
+        mru_cmd(vec!["record".into(), "unittest".into(), "alpha".into()]).ok();
+        let text = std::fs::read_to_string(mru_path("unittest")).unwrap();
+        assert_eq!(text, "alpha\nbeta\nalpha\n");
+        unsafe { std::env::remove_var("XDG_CACHE_HOME") };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -454,6 +454,32 @@ New knobs: `TMUX_FZF_AGENTS_SNAPSHOT` (read a captured agents snapshot
 instead of a live one — pins counts in tests) and `TMUX_FZF_NO_RUST=1`
 (force the awk path everywhere the binary would be used).
 
+## Fourteenth pass (MRU everywhere + rust mru subcommand, 2026-12-26)
+
+The pane-only recency log became a per-namespace store under
+`${XDG_CACHE_HOME}/tmux-fzf-mru/<ns>`, one append-only log per picker
+(session, window, command, copymode, keybinding, process, tasks, revive,
+clipboard, sidebar, menu and their `-action` menus). Every pick is recorded
+and every picker suggests the last-used entry: `mru.sh suggest <ns>` hoists
+the last key to the top of the candidate list and `mru.sh footer <ns>` adds
+the `★ last: …` strip to fzf's footer. The menus' separate usage log and the
+old pane log migrate into the store on first use; the single-argument
+`mru.sh record <pane_id>` hook form keeps working.
+
+`mru record/last/top/footer/prune/file` moved into the binary as
+`tmfzf-board mru …` and `mru.sh` delegates to it; `TMUX_FZF_NO_RUST=1`
+forces the awk path and the migration test pins both to the same bytes.
+Prune stays in bash on purpose: the pane namespace filters dead panes
+through `tmux list-panes`, which the binary deliberately does not reach
+for. New crate tests cover the top ordering (count desc, recency, key) and
+the record roundtrip; all 21 case files green, twice.
+
+Two traps found on the way: `printf '%5\n'` in a stub script is a width
+conversion, not the literal `%5` (the stub tmux died with "invalid format
+character" and the prune live-set came back empty); and an order assertion
+about list construction must clear the namespace first, because an earlier
+pick in the same case legitimately hoists.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown

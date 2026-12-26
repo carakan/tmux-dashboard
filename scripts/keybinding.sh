@@ -5,7 +5,12 @@ source "$CURRENT_DIR/.envs"
 
 # [cancel] on top without a sed fork: the list goes through a variable
 keys=$(tmux list-keys)
-target=$(printf '[cancel]\n%s\n' "$keys" | fzf --header 'Select a key binding.')
+mru="$CURRENT_DIR/mru.sh"
+ftr="$("$mru" footer keybinding)"
+target=$(printf '[cancel]\n%s\n' "$keys" |
+    "$mru" suggest keybinding |
+    fzf --header 'Select a key binding.' ${ftr:+--footer="$ftr"})
+[ -n "$target" ] && [ "$target" != "[cancel]" ] && "$mru" record keybinding "$target"
 
 [[ "$target" == "[cancel]" || -z "$target" ]] && exit
 if [[ "$target" == *"copy-mode"* && "$target" != *"prefix"* ]]; then

@@ -338,9 +338,15 @@ cmd_restore() {
         '$6 ~ /^(claude|codex|gemini|aider|copilot|cursor-agent|opencode|crush|amp|qwen|droid|omp|pi)$/ {print $1"\t"$2"\t"$6"\t"$7}' \
         "$snapshot_file" | sort -u)
     if [ -n "$agents" ]; then
-        pick=$(printf '%s\n' "$agents" | fzf -m \
-            --header 'Restore — TAB marks agents to relaunch, Enter confirms, Esc skips') || pick=""
+        ftr="$("$CURRENT_DIR/mru.sh" footer sidebar)"
+        pick=$(printf '%s\n' "$agents" |
+            "$CURRENT_DIR/mru.sh" suggest sidebar |
+            fzf -m \
+            --header 'Restore — TAB marks agents to relaunch, Enter confirms, Esc skips' ${ftr:+--footer="$ftr"}) || pick=""
         if [ -n "$pick" ]; then
+            printf '%s\n' "$pick" | while IFS= read -r l; do
+                "$CURRENT_DIR/mru.sh" record sidebar "$l"
+            done
             printf '%s\n' "$pick" | while IFS=$'\t' read -r ses widx cmd path; do
                 case "$cmd" in
                     claude) rc='claude --continue' ;;

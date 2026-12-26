@@ -19,13 +19,19 @@ if [ "$(tmux_fzf_include_current "$TMUX_FZF_SWITCH_CURRENT_SESSION")" = "0" ]; t
     sessions=$(echo "$sessions" | grep -v "^$current_session: ")
 fi
 
+mru="$CURRENT_DIR/mru.sh"
+
 if [[ -z "$1" ]]; then
-    action=$(printf "switch\nnew\nrename\ndetach\nkill\n[cancel]" | fzf --header 'Select an action.')
+    ftr="$("$mru" footer session-action)"
+    action=$(printf "switch\nnew\nrename\ndetach\nkill\n[cancel]" |
+        "$mru" suggest session-action |
+        fzf --header 'Select an action.' ${ftr:+--footer="$ftr"})
 else
     action="$1"
 fi
 
 [[ "$action" == "[cancel]" || -z "$action" ]] && exit
+"$mru" record session-action "$action"
 # command-prompt pins the client with -t (not the -c TMUX_FZF_CLIENT_ARG
 # carries) and replaces the mkfifo+split-window apparatus whose fixed /tmp
 # path collided across tmux servers and users.
@@ -37,10 +43,17 @@ if [[ "$action" != "detach" ]]; then
     else
         fzf_header=(--header 'Select target session.')
     fi
+    ftr="$("$mru" footer session)"
     if [[ "$action" == "switch" ]]; then
-        target_origin=$(printf "%s\n[cancel]" "$sessions" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
+        target_origin=$(printf "%s\n[cancel]" "$sessions" |
+            "$mru" suggest session |
+            fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}" ${ftr:+--footer="$ftr"})
+        [ -n "$target_origin" ] && [ "$target_origin" != "[cancel]" ] && "$mru" record session "$target_origin"
     elif [[ "$action" != "new" ]]; then
-        target_origin=$(printf "[current]\n%s\n[cancel]" "$sessions" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
+        target_origin=$(printf "[current]\n%s\n[cancel]" "$sessions" |
+            "$mru" suggest session |
+            fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}" ${ftr:+--footer="$ftr"})
+        [ -n "$target_origin" ] && [ "$target_origin" != "[cancel]" ] && "$mru" record session "$target_origin"
         # prefix splice, not a pattern replacement: & in a session name is
         # the matched text in BOTH sed and ${var/pat/repl}, so only a literal
         # splice is immune

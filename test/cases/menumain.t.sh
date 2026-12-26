@@ -21,6 +21,8 @@ usage="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf-menu-usage"
 printf 'session\nwindow\nsession\nquota\nwindow\ncancel\n' >"$usage"
 stub_fzf_pick "$SANDBOX/fzf-dump" 1
 "$REPO_ROOT/main.sh" >/dev/null 2>&1
+# the seeded usage file migrates into the shared MRU store on first use
+usage="$("$REPO_ROOT/scripts/mru.sh" file menu)"
 dump="$(cat "$SANDBOX/fzf-dump")"
 assert_contains "footer names the top three by use" \
     "★ window ×2  ·  session ×2  ·  quota ×1  ·  cancelled ×1" "$dump"

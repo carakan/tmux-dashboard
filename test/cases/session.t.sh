@@ -88,6 +88,9 @@ assert_eq "cancel switches nothing" "" "$(grep 'switch-client' "$STUB_TMUX_LOG")
 # 10. SWITCH_CURRENT_SESSION=1 (global unset): the per-entity override
 # re-includes the current session in the switch list
 unset STUB_FZF_PICK_GREP
+# the order assertion is about list construction, not recency: start from an
+# empty MRU log so no earlier pick in this case hoists a session
+: > "$("$REPO_ROOT/scripts/mru.sh" file session)"
 stub_fzf_pick "$SANDBOX/fzf-dump-s1" 1
 TMUX_FZF_SWITCH_CURRENT_SESSION=1 "$REPO_ROOT/scripts/session.sh" switch >/dev/null 2>&1
 assert_eq "SWITCH_CURRENT_SESSION=1 includes the current session" \

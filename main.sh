@@ -26,28 +26,24 @@ if [ "${TMUX_FZF_MENU_USAGE:-1}" != "0" ] && [ -f "$CURRENT_DIR/scripts/quota.sh
         grep -v -e 'not logged in' -e 'not installed' -e 'did not answer' -e 'mktemp failed' |
         awk 'BEGIN { ORS = "" } NR > 1 { printf "  ·  " } { printf "%s", $0 }')"
 fi
-# Usage log, same convention as the MRU file: one outcome per line at
-# ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-menu-usage, capped at the last 500.
-usage_file="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf-menu-usage"
-mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}" 2>/dev/null
+# Every menu outcome lands in the shared per-namespace MRU log ("menu"), the
+# same append-only store the pickers' suggestions and recency sort use.
+mru="$CURRENT_DIR/scripts/mru.sh"
+mfile="$("$mru" file menu)"
 
 # Bottom of the menu: the three most-used entries (by use count, most recent
 # first on ties) plus a cancelled counter, in fzf's own footer strip so no
 # list entry moves. Silent while nothing was ever picked.
 foot=""
-if [ -s "$usage_file" ]; then
-    top3="$(awk '$0 != "cancel" { c[$0]++; last[$0] = NR }
-        END { for (k in c) printf "%d %d %s\n", c[k], last[k], k }' "$usage_file" |
-        sort -k1,1nr -k2,2nr | head -3 |
-        awk 'BEGIN { ORS = "" } NR > 1 { printf "  ·  " } { printf "%s ×%s", $3, $1 }')"
-    n_cancel="$(grep -c '^cancel$' "$usage_file" 2>/dev/null || true)"
-    foot=""
-    [ -n "$top3" ] && foot="★ $top3"
-    case "$n_cancel" in
-        '' | 0) ;;
-        *) foot="${foot:+$foot  ·  }cancelled ×$n_cancel" ;;
-    esac
-fi
+top3="$("$mru" top menu 0 | grep -v 'cancel$' | head -3 |
+    awk -F $'\x1f' 'BEGIN { ORS = "" } NR > 1 { printf "  ·  " } { printf "%s ×%s", $2, $1 }')"
+[ -n "$top3" ] && foot="★ $top3"
+n_cancel=0
+[ -f "$mfile" ] && n_cancel="$(grep -c '^cancel$' "$mfile" 2>/dev/null || true)"
+case "$n_cancel" in
+    '' | 0) ;;
+    *) foot="${foot:+$foot  ·  }cancelled ×$n_cancel" ;;
+esac
 
 # fzf reads the plugin defaults plus the user's own options from
 # FZF_DEFAULT_OPTS (scripts/.envs) — no eval, so options are data, never code.
@@ -60,14 +56,12 @@ item=$(echo "${items_origin}" | fzf "${fzf_args[@]}")
 if [[ "$item" == "[cancel]" || -z "$item" ]]; then
     # A cancellation is an outcome like any other: the footer counts it, and
     # the status line says so instead of closing in silence.
-    printf 'cancel\n' >>"$usage_file" 2>/dev/null
+    "$mru" record menu cancel
     tmux display-message $TMUX_FZF_CLIENT_ARG 'tmux-fzf: menu cancelled' 2>/dev/null
     exit
 fi
-printf '%s\n' "$item" >>"$usage_file" 2>/dev/null
-if [ -s "$usage_file" ] && [ "$(wc -l <"$usage_file")" -gt 500 ]; then
-    tail -500 "$usage_file" >"$usage_file.tmp" && mv "$usage_file.tmp" "$usage_file"
-fi
+"$mru" record menu "$item"
+"$mru" prune menu >/dev/null 2>&1 || true
 # Hand the client geometry on to the sub-picker: scripts/.envs keys the whole
 # compact layout off these two, so a picker launched without them would fall
 # back to the desktop popup on a phone — the menu above is only the first hop.

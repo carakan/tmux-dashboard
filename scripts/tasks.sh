@@ -10,6 +10,7 @@
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/.envs
 source "$CURRENT_DIR/.envs"
+mru="$CURRENT_DIR/mru.sh"
 
 file="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf-tasks"
 
@@ -73,14 +74,22 @@ if [ -z "$lines" ]; then
     exit 0
 fi
 
-pick=$(printf '%s\n' "$lines" | fzf --delimiter=$'\t' --with-nth=2.. \
-    --header 'Background tasks — Enter to focus, restart or remove')
+ftr="$("$mru" footer tasks)"
+pick=$(printf '%s\n' "$lines" |
+    "$mru" suggest tasks |
+    fzf --delimiter=$'\t' --with-nth=2.. \
+    --header 'Background tasks — Enter to focus, restart or remove' ${ftr:+--footer="$ftr"})
 [ -n "$pick" ] || exit 0
+"$mru" record tasks "$pick"
 
 id=$(printf '%s' "$pick" | cut -f1)
 cmd=$(printf '%s' "$pick" | cut -f3)
 
-action=$(printf 'focus\nrestart\nremove\n[cancel]' | fzf --header "Task $id: $cmd")
+ftr="$("$mru" footer tasks-action)"
+action=$(printf 'focus\nrestart\nremove\n[cancel]' |
+    "$mru" suggest tasks-action |
+    fzf --header "Task $id: $cmd" ${ftr:+--footer="$ftr"})
+[ -n "$action" ] && [ "$action" != "[cancel]" ] && "$mru" record tasks-action "$action"
 case "$action" in
     focus)
         pane=$(awk -F'\t' -v id="$id" '$1 == id {print $4}' "$file")

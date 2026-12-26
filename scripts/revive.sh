@@ -8,6 +8,7 @@
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/.envs
 source "$CURRENT_DIR/.envs"
+mru="$CURRENT_DIR/mru.sh"
 
 file="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf-revive"
 if [ ! -s "$file" ]; then
@@ -52,9 +53,13 @@ fi
 
 # The index column is hidden from view (--with-nth=2..) but comes back with
 # the pick, so the entry can be recovered without parsing the display.
-pick=$(printf '%s' "$entries" | fzf --delimiter=$'\t' --with-nth=2.. \
-    --header 'Revive a recent agent — Enter to relaunch, Esc to cancel')
+ftr="$("$mru" footer revive)"
+pick=$(printf '%s' "$entries" |
+    "$mru" suggest revive |
+    fzf --delimiter=$'\t' --with-nth=2.. \
+    --header 'Revive a recent agent — Enter to relaunch, Esc to cancel' ${ftr:+--footer="$ftr"})
 [ -n "$pick" ] || exit 0
+"$mru" record revive "$pick"
 
 kind=$(printf '%s' "$pick" | cut -f4)
 ses_win=$(printf '%s' "$pick" | cut -f3)

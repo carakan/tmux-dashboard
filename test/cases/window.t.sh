@@ -37,6 +37,9 @@ assert_eq "move-window same plumbing" "move-window -a -s other:0 -t dev" "$(tail
 
 # 3. switch: current window excluded, switch-client then select-window
 : > "$STUB_TMUX_LOG"
+# the order assertions are about list construction, not recency: start from an
+# empty MRU log so the move pick above does not hoist a window
+: > "$("$REPO_ROOT/scripts/mru.sh" file window)"
 stub_fzf_pick "$SANDBOX/fzf-dump" 1
 "$REPO_ROOT/scripts/window.sh" switch >/dev/null 2>&1
 STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump" | sed 1d)

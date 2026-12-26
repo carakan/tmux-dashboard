@@ -27,12 +27,16 @@ if [[ "$action" == "system" ]]; then
     done
     # The preview command goes to fzf as a single argument — fzf runs it in a
     # shell itself, no eval here.
-    copyq_pick=$(printf '%s' "$contents" | fzf --header 'Select clipboard history. Press TAB to mark multiple items.' \
-        --preview "copyq read \"\$(echo \"{}\" | sed -e 's/^copy//' -e 's/: .*//')\"")
+    ftr="$("$CURRENT_DIR/mru.sh" footer clipboard)"
+    copyq_pick=$(printf '%s' "$contents" |
+        "$CURRENT_DIR/mru.sh" suggest clipboard |
+        fzf --header 'Select clipboard history. Press TAB to mark multiple items.' \
+        --preview "copyq read \"\$(echo \"{}\" | sed -e 's/^copy//' -e 's/: .*//')\"" ${ftr:+--footer="$ftr"})
     [[ "$copyq_pick" == "[cancel]" || -z "$copyq_pick" ]] && exit
     # per-line bash strips, not a sed fork; TAB-marked picks paste in order
     while IFS= read -r line; do
         [ -n "$line" ] || continue
+        "$CURRENT_DIR/mru.sh" record clipboard "$line"
         idx=${line#copy}
         idx=${idx%%: *}
         [ "$idx" = "$line" ] && continue   # no "copyN: " prefix -> not an entry
@@ -41,11 +45,15 @@ if [[ "$action" == "system" ]]; then
             tmux delete-buffer -b _temp_tmux_fzf
     done <<< "$copyq_pick"
 elif [[ "$action" == "buffer" ]]; then
-    selected_buffer=$(tmux list-buffers | sed -e 's/:.*bytes//' -e '1s/^/[cancel]\n/' -e 's/: "/: /' -e 's/"$//' | fzf --header 'Select clipboard history. Press TAB to mark multiple items.' \
-        --preview "tmux show-buffer -b \"\$(echo \"{}\" | sed -e 's/\[cancel\]//' -e 's/:.*//')\"")
+    ftr="$("$CURRENT_DIR/mru.sh" footer clipboard)"
+    selected_buffer=$(tmux list-buffers | sed -e 's/:.*bytes//' -e '1s/^/[cancel]\n/' -e 's/: "/: /' -e 's/"$//' |
+        "$CURRENT_DIR/mru.sh" suggest clipboard |
+        fzf --header 'Select clipboard history. Press TAB to mark multiple items.' \
+        --preview "tmux show-buffer -b \"\$(echo \"{}\" | sed -e 's/\[cancel\]//' -e 's/:.*//')\"" ${ftr:+--footer="$ftr"})
     [[ "$selected_buffer" == "[cancel]" || -z "$selected_buffer" ]] && exit
     while IFS= read -r line; do
         [ -n "$line" ] || continue
+        "$CURRENT_DIR/mru.sh" record clipboard "$line"
         tmux paste-buffer -b "${line%%:*}"
     done <<< "$selected_buffer"
 fi

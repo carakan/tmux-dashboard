@@ -46,7 +46,13 @@ top-line    Move to the top line of the buffer"
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$CURRENT_DIR/.envs"
 
-target=$(printf "[cancel]\n%s" "$copy_mode_commands" | fzf --header 'Select a copy-mode command.' | grep -o '^[^[:blank:]]*')
+mru="$CURRENT_DIR/mru.sh"
+ftr="$("$mru" footer copymode)"
+pick=$(printf "[cancel]\n%s" "$copy_mode_commands" |
+    "$mru" suggest copymode |
+    fzf --header 'Select a copy-mode command.' ${ftr:+--footer="$ftr"})
+[ -n "$pick" ] && [ "$pick" != "[cancel]" ] && "$mru" record copymode "$pick"
+target=$(printf '%s' "$pick" | grep -o '^[^[:blank:]]*')
 
 [[ "$target" == "[cancel]" || -z "$target" ]] && exit
 tmux send-keys -X "$target"

@@ -217,18 +217,24 @@ The current pane is never a pick target — you cannot re-pick yourself — but 
 
 The tree is ordered by **hierarchical MRU**: the most recently used pane pulls its window to the top of its session and its session to the top of the list; inside a group, index order rules. The list reads like Alt-Tab at every level.
 
-Recording happens in `after-select-pane` and `after-select-window` hooks installed by `main.tmux`, which means every switch counts — picker picks, vim keys, clicks, window jumps — not only picks made in the picker. A record is a single append to `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-pane-mru` (atomic, no locking), keyed by `pane_id` (`%N`): `session:window.pane` indices shift when windows close, so an index-keyed entry would eventually point at a different pane. Entries for dead panes are pruned when the picker opens.
+Recording happens in `after-select-pane` and `after-select-window` hooks installed by `main.tmux`, which means every switch counts — picker picks, vim keys, clicks, window jumps — not only picks made in the picker. A record is a single append (atomic, no locking), keyed by `pane_id` (`%N`): `session:window.pane` indices shift when windows close, so an index-keyed entry would eventually point at a different pane. Entries for dead panes are pruned when the picker opens.
+
+The same store backs **every picker**: one append-only log per namespace under `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-mru/<ns>` (`session`, `window`, `command`, `copymode`, `keybinding`, `process`, `tasks`, `revive`, `clipboard`, `sidebar`, `menu`, `pane`, and the `-action` variants of the menus). Every pick is recorded, and every picker then **suggests the last-used entry**: the candidate list is reordered so the last key you picked sits on top (Enter reproduces it), and fzf's footer carries a `★ last: …` strip. The menus' old separate usage log migrated into the `menu` namespace on first use, and the single-argument `mru.sh record <pane_id>` form the hooks use still works.
 
 | variable | default | meaning |
 | --- | --- | --- |
-| `TMUX_FZF_MRU` | `1` | `0` restores plain list order and stops recording |
+| `TMUX_FZF_MRU` | `1` | `0` restores plain list order, stops recording and empties the suggestions |
 
 Inspect or reset the order with the helper:
 
 ```sh
-scripts/mru.sh list    # newest first
-scripts/mru.sh prune   # drop entries for panes that no longer exist
-scripts/mru.sh file    # print the log path
+scripts/mru.sh list <ns>     # newest first, deduplicated
+scripts/mru.sh top <ns> [n]  # "count<US>key" lines, most used first
+scripts/mru.sh last <ns>     # the most recent key
+scripts/mru.sh footer <ns>   # the "★ last: …" fzf footer strip
+scripts/mru.sh suggest <ns>  # reorder stdin: the last key first
+scripts/mru.sh prune [<ns>]  # drop dead panes, dedupe, cap the log
+scripts/mru.sh file [<ns>]   # print the log path
 ```
 
 ## Status-bar agent counter
@@ -356,9 +362,9 @@ TMUX_FZF_ORDER="session|window|pane|command|keybinding"
 The bottom of the menu is a **usage footer**: fzf's footer strip names the
 three most-used entries — by pick count, most recent first on ties — like
 `★ window ×2 · session ×2 · quota ×1`, plus a counter of cancelled opens.
-The log is one outcome per line at `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-menu-usage`,
-capped at the last 500; a fresh install keeps the footer silent until the
-first pick. Cancellations are no longer silent: closing the menu with Esc or
+The log is the `menu` namespace of the shared MRU store, one outcome per line
+at `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-mru/menu`, capped at the last 500;
+a fresh install keeps the footer silent until the first pick. Cancellations are no longer silent: closing the menu with Esc or
 `[cancel]` records a `cancel` line and announces `tmux-fzf: menu cancelled`
 on the status line.
 

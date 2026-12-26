@@ -3,24 +3,36 @@
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$CURRENT_DIR/.envs"
 
+mru="$CURRENT_DIR/mru.sh"
+
 if [[ -z "$1" ]]; then
+    ftr="$("$mru" footer process-action)"
     if [ -x "$(command -v pstree)" ]; then
-        action=$(printf "display\ntree\nterminate\nkill\ninterrupt\ncontinue\nstop\nquit\nhangup\n[cancel]" | fzf --header 'Select an action.')
+        action=$(printf "display\ntree\nterminate\nkill\ninterrupt\ncontinue\nstop\nquit\nhangup\n[cancel]" |
+            "$mru" suggest process-action |
+            fzf --header 'Select an action.' ${ftr:+--footer="$ftr"})
     else
-        action=$(printf "display\nterminate\nkill\ninterrupt\ncontinue\nstop\nquit\nhangup\n[cancel]" | fzf --header 'Select an action.')
+        action=$(printf "display\nterminate\nkill\ninterrupt\ncontinue\nstop\nquit\nhangup\n[cancel]" |
+            "$mru" suggest process-action |
+            fzf --header 'Select an action.' ${ftr:+--footer="$ftr"})
     fi
 else
     action="$1"
 fi
 
 [[ "$action" == "[cancel]" || -z "$action" ]] && exit
+"$mru" record process-action "$action"
 
 content_raw="$(ps aux)"
 # bash strips, not head+sed — two fewer forks on every open
 header=${content_raw%%$'\n'*}
 content=${content_raw#*$'\n'}
-ps_selected=$(printf "[cancel]\n$content" | fzf --header "$header")
+ftr="$("$mru" footer process)"
+ps_selected=$(printf "[cancel]\n$content" |
+    "$mru" suggest process |
+    fzf --header "$header" ${ftr:+--footer="$ftr"})
 [[ "$ps_selected" == "[cancel]" || -z "$ps_selected" ]] && exit
+"$mru" record process "$ps_selected"
 # ps aux line: USER PID %CPU ... — one builtin read instead of two awk forks
 read -r user pid _rest <<< "$ps_selected"
 _kill() { #{{{ _kill SIG PID USER
