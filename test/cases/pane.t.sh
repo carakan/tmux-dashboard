@@ -194,6 +194,7 @@ else
     echo "         tas now=$(date +%s) files: $(ls -l --time-style=+%s "$TAS/panes" 2>/dev/null | awk '{print $6, $7}' | tr '\n' ' ')"
     echo "         statc=$(stat -c %Y "$TAS/panes/ops_%5.status" 2>&1) cap3=$(cat "$SANDBOX/.cap3" 2>/dev/null) cap1=$(tmux capture-pane -p -t %3 -S -5 2>&1 | head -1)"
     echo "         agents: $(HOME="$SANDBOX" "$PWD/scripts/.pane-render" agents 2>&1 | cut -d"$(printf '\037')" -f1,5 | tr '\n' ' ') files: $(ls "$TAS/panes" | tr '\n' ' ')"
+    echo "         trace: $(HOME="$SANDBOX" bash -x "$PWD/scripts/.pane-render" agents 2>&1 | grep -n 'ops_%5\|status=' | grep -i 'ops_%5\|status' | tail -6 | tr '\n' '|')"
 fi
 if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
     || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
