@@ -192,6 +192,7 @@ else
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL sidecar ask state not rendered"
     echo "         tree: $(printf '%q' "$STDIN5" | head -c 3000)"
     echo "         tas now=$(date +%s) files: $(ls -l --time-style=+%s "$TAS/panes" 2>/dev/null | awk '{print $6, $7}' | tr '\n' ' ')"
+    echo "         statc=$(stat -c %Y "$TAS/panes/ops_%5.status" 2>&1) cap3=$(cat "$SANDBOX/.cap3" 2>/dev/null) cap1=$(tmux capture-pane -p -t %3 -S -5 2>&1 | head -1)"
 fi
 if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
     || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
