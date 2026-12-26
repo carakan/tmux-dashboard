@@ -17,6 +17,16 @@ jobs:
       - name: plugin suite (stubbed tmux and fzf, no live server)
         run: |
           rc=0; bash test/run.sh > /tmp/suite.log 2>&1 || rc=$?
+          # probe: the path-style shrink under this runner's awk
+          awk 'BEGIN{
+             h="/tmp/x/home"; path="/tmp/x/home/dev/a";
+             if (h != "" && index(path, h) == 1) path = "~" substr(path, length(h) + 1);
+             print "PROBE-A:" path;
+             n=split("~/w1", a, "/"); out="";
+             for (i=1;i<n;i++){ c=a[i]; if (c=="") out=out "/"; else if (c=="~") out=out "~/"; else out=out substr(c,1,substr(c,1,1)=="."?2:1) "/" }
+             print "PROBE-B:" out a[n];
+          }' | sed 's/^/::error::/' || true
+          awk 'BEGIN{print "PROBE-C:" VERSION}' | sed 's/^/::error::/' || true
           # the log view needs repo rights; annotations do not, so a failure
           # reports itself through them
           grep -n -B1 -A6 '  FAIL ' /tmp/suite.log | sed 's/^/::error::/' || true
