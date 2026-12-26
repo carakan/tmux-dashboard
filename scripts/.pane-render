@@ -357,6 +357,10 @@ compute_snapshot() {
     # display detail, the raw working directory and the pane's process id for
     # subprocess listing.
     panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}")
+    # debug hook: the rows as the renderers receive them
+    if [ -n "${TMUX_FZF_RAW_DBG:-}" ]; then
+        printf '%s\n' "$panes_raw" | sed "s/$sep/@/g; s/^/RAW: /" >&2
+    fi
 
     # Agent status — exact first, inferred otherwise, no daemon of our own.
     # When the tmux-agent-status plugin tracks a pane, its hook-written cache
