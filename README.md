@@ -178,7 +178,9 @@ The tree is a **live board**: while it is open it re-reads the panes every coupl
 
 The board also marks **the pane you came from** — the most recently used pane that is not the current one — with a yellow ``, and opens with the cursor on it. Press Enter and you are back where you were, the way tmux's `prefix` + `;` (last-pane) takes you back; open it again and Enter cycles between the two panes. With `TMUX_FZF_MRU=0` there is no recency history, so the marker falls back to tmux's own previously-active pane (`{last}` — the same pane `last-pane` selects).
 
-The busy glyph **spins**: the frames of the braille spinner (`⣽⣾⣻⣟⣏⣧⣦⣤`) turn in the tree while the board is open, so a running agent is visibly running. The frames are cheap — a frame re-reads the cached list and moves the spinner on, without asking tmux anything — and fzf's own loading indicator borrows the same glyphs (fzf ≥ 0.76), so the tree and the spinner speak one language.
+The busy glyph **spins**: the frames of the braille spinner (`⣽⣾⣻⣟⣏⣷`) turn in the tree while the board is open, so a running agent is visibly running. The frames are cheap — a frame re-reads the cached list and moves the spinner on, without asking tmux anything — and fzf's own loading indicator borrows the same glyphs (fzf ≥ 0.76), so the tree and the spinner speak one language.
+
+The indicators are **re-skinable**: `TMUX_FZF_GLYPH_<STATE>` and `TMUX_FZF_COLOR_<STATE>` (`running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`) replace a state's glyph and color — an ANSI/256 code or `#RRGGBB` — and the tree, the flat lists, the legend and the status segment all follow the same table. Push them into the tmux global environment (`set-environment -g`) and every picker inherits them. The `ask` state **blinks**: its color alternates bold and dim on every animation frame, so an agent waiting on you keeps pulsing on the board without stealing focus. A pane whose working directory is a git work tree carries a `⎇branch` badge, with `±` when it has tracked changes — one cached `git status` per directory per refresh, and a directory that is not a repo is cached negative for the same interval, so the probe never runs per keystroke.
 
 States are inferred when the picker opens, from the pane itself — no daemon, no hooks. A pane counts as an agent pane when any process under it has an agent command (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp, pi) as its executable basename — or as the first argument's basename under an interpreter (`node`, `nodejs`, `bun`, `deno`, `python*`), so a wrapper install like `node /path/to/bin/claude` is still named claude. Launcher prefixes are skipped first (`env NAME=value`, `command`, `exec`, `nohup`), so `env DEBUG=1 node /path/to/bin/claude` registers too (approach ported from [tmux-agent-status](https://github.com/samleeney/tmux-agent-status)'s agent-processes.sh). For every agent pane the tree also lists its live subprocesses — breadth-first from the **agent process** (not the pane's shell), so the agent is never repeated as its own first child, one two-space indent step per level below it, with a state mark each (`▸` on-cpu, `·` sleeping, `⏸` stopped, `✝` zombie), capped at three plus a count line; picking a subprocess line jumps to its pane. Only live processes exist here: a finished subprocess vanishes from `ps`, and no daemon remembers it. The same agent name and state glyph appear in the flat lists (`kill`, `swap`, `break`, `resize`), so a pane whose wrapper is `node` still reads `claude ⣽`. If the [tmux-agent-status](https://github.com/samleeney/tmux-agent-status) plugin is installed, its hook-written cache (`~/.cache/tmux-agent-status`) is read instead for the panes it tracks — exact lifecycle states (including `ask` and parked panes) replace the heuristic, with no configuration on either side:
 
@@ -531,6 +533,10 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_PANE_REFRESH` | `2` | Seconds between live refreshes of the pane board; `0` freezes it. |
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | Seconds between spinner frames (fractional allowed, `0.05` = 20 fps); `0` freezes the spinner. |
 | `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | The braille frames the spinner cycles through, space-separated. The same set feeds fzf's own loading indicator (fzf ≥ 0.76), so the tree and the spinner speak one language. |
+| `TMUX_FZF_GLYPH_<STATE>` | built-in | Replaces a state's glyph (`running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`) everywhere the indicators render. `running` defaults to the live spinner frame; set it to pin the glyph. |
+| `TMUX_FZF_COLOR_<STATE>` | bold color per state | A state's color: an ANSI/256 code (`33`) or `#RRGGBB`. The `ask` blink variant is derived by swapping bold for dim, so a re-skinned state keeps pulsing. |
+| `TMUX_FZF_MENU_USAGE` | `1` | `1` puts the plan-quota line in the menu header when a provider reports limits; the header is omitted entirely when nobody is logged in. `0` skips the probe. |
+| `TMUX_FZF_QUOTA_TIMEOUT` | `15` | Seconds a quota probe may take; the menu header caps it at `6` so opening the menu never waits on a dead network. |
 | `TMUX_FZF_PANE_STATE` | *(unset)* | Comma-separated agent states the pane tree and pickable rows show (`running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`); unset shows every state. `ctrl-x` in the switch picker cycles the filter live — see [Filtering by agent state](#filtering-by-agent-state) |
 | `TMUX_FZF_WINDOW_FILTER` | *(none)* | A tmux format filter applied to the window list before it is shown (see [Filter](#filter)). |
 | `TMUX_FZF_SWITCH_CURRENT` | *(unset)* | Non-empty re-admits the current pane, window **and** session to their pickers (see [Filter](#filter)). |
@@ -601,7 +607,11 @@ pickable-rows list a query asks for, and the old-fzf fallback), the quota
 parsers (Claude `limits[]` and fixed-field shapes, Codex rate-limit RPC,
 expired-token and missing-CLI lines), the revive recorder and picker (agent
 vs shell exits, sidecar detection, relaunch commands), the task registry
-(add, live/stopped state, focus/restart/remove), agent navigation, and the
+(add, live/stopped state, focus/restart/remove), agent navigation, the UI
+enhancements (re-skinned glyphs and colors reaching every rendered list, the
+attention blink alternating on ticks, the git branch/dirty badge including
+the clean-tree and non-repo cases, and the quota menu header appearing only
+when a provider reports limits), and the
 no-eval invariant (user-facing options must stay data, never shell input).
 
 # License

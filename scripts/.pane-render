@@ -89,26 +89,38 @@ dir_shrink='
         gsub(/󰩨/, ESC "[1;35m󰩨" rst, tail)
         return tail
     }
+    # Git context badge — the AgentsTmux branch row, compacted: one
+    # " ⎇branch±" segment on panes whose directory is a git work tree, from
+    # the per-directory git status compute_snapshot caches and exports.
+    function git_badge(p) {
+        if (p == "" || !(p in gbr) || gbr[p] == "") return ""
+        return " " brk_c "⎇" gbr[p] (gdir[p] ? dirty_c "±" rst : "") rst
+    }
     # One glyph vocabulary for every list: the tree and the flat target list
     # (kill/swap/break/resize) mark agent panes the same way. The busy glyph
     # is a spinner frame: the picker advances it on every tick, so a running
     # agent actually spins while you watch the board.
     function state_glyph(st) {
-        if (st == "running") return run_c spin_frame rst
-        if (st == "done") return done_c "✓" rst
-        if (st == "idle") return idle_c "○" rst
-        if (st == "ask") return ask_c "❓" rst
-        if (st == "wait") return wait_c "⏳" rst
-        if (st == "parked") return parked_c "⏸" rst
-        if (st == "dead") return dead_c "✝" rst
+        if (st == "running") return run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : spin_frame) rst
+        if (st == "done") return done_c ENVIRON["G_DONE"] rst
+        if (st == "idle") return idle_c ENVIRON["G_IDLE"] rst
+        if (st == "ask") return (blink ? askc_b : ask_c) ENVIRON["G_ASK"] rst
+        if (st == "wait") return wait_c ENVIRON["G_WAIT"] rst
+        if (st == "parked") return parked_c ENVIRON["G_PARKED"] rst
+        if (st == "dead") return dead_c ENVIRON["G_DEAD"] rst
         return ""
     }
     BEGIN {
         ESC = sprintf("%c", 27); rst = ESC "[0m"
         bold = ESC "[1m"; ital = ESC "[3m"; dim = ESC "[2m"
-        run_c = ESC "[1;33m"; done_c = ESC "[1;32m"; idle_c = ESC "[32m"
-        dead_c = ESC "[2;31m"; ask_c = ESC "[1;31m"; wait_c = ESC "[36m"
-        parked_c = ESC "[2m"
+        # The indicator vocabulary arrives resolved: resolve_styles() in the
+        # shell reads TMUX_FZF_GLYPH_<STATE> / TMUX_FZF_COLOR_<STATE> and
+        # exports the escapes, so tree, picks, flat, the legend and the status
+        # segment all speak one re-skinable vocabulary.
+        run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; idle_c = ENVIRON["C_IDLE"]
+        ask_c = ENVIRON["C_ASK"]; askc_b = ENVIRON["C_ASK_B"]
+        wait_c = ENVIRON["C_WAIT"]; parked_c = ENVIRON["C_PARKED"]; dead_c = ENVIRON["C_DEAD"]
+        brk_c = ESC "[2m"; dirty_c = ESC "[33m"
         style = ENVIRON["TMUX_FZF_PANE_PATH_STYLE"]
         if (style != "fish" && style != "full" && style != "basename") style = "fish"
         if (spin_frame == "") spin_frame = "⣽"
@@ -138,6 +150,13 @@ awk_prelude='
         for (is = 1; is <= nst; is++) {
             p = index(S[is], sep)
             if (p > 1) stat[substr(S[is], 1, p - 1)] = substr(S[is], p + 1)
+        }
+        ngb = split(ENVIRON["git_badges"], GB, "\n")
+        for (ig = 1; ig <= ngb; ig++) {
+            p = index(GB[ig], sep); if (p < 1) continue
+            q = index(substr(GB[ig], p + 1), sep); if (q < 1) continue
+            gbr[substr(GB[ig], 1, p - 1)] = substr(GB[ig], p + 1, q - 1)
+            gdir[substr(GB[ig], 1, p - 1)] = substr(GB[ig], p + q + 1) + 0
         }
         if (mru_file != "") {
             while ((getline pid < mru_file) > 0)
@@ -192,15 +211,60 @@ spin_advance() { # spin_advance — the next frame, and the counter behind it
     if [[ -d "$cache_dir" ]]; then
         printf '%s\n' "$n" 2>/dev/null > "$cache_dir/spin.tmp" && mv -f "$cache_dir/spin.tmp" "$cache_dir/spin" 2>/dev/null
     fi
+    spin_counter=$n
     spin_frame_now="${spin_frames[$n]}"
 }
+
+# The indicator vocabulary is re-skinable (the AgentsTmux @sidebar_icon_* /
+# @sidebar_color_* idea): TMUX_FZF_GLYPH_<STATE> replaces a state's glyph and
+# TMUX_FZF_COLOR_<STATE> its color — an ANSI/256 code like 33, or #RRGGBB.
+# The built-ins keep the bold attribute they ship with; the attention blink
+# derives its dim variant by swapping the bold attribute out, so a re-skinned
+# ask state keeps pulsing. Push the variables into the tmux global environment
+# (set-environment -g) and every picker inherits them.
+resolve_styles() {
+    local name st dflt v code hex
+    G_RUN="${TMUX_FZF_GLYPH_RUNNING:-}"
+    G_DONE="${TMUX_FZF_GLYPH_DONE:-✓}"
+    G_IDLE="${TMUX_FZF_GLYPH_IDLE:-○}"
+    G_ASK="${TMUX_FZF_GLYPH_ASK:-❓}"
+    G_WAIT="${TMUX_FZF_GLYPH_WAIT:-⏳}"
+    G_PARKED="${TMUX_FZF_GLYPH_PARKED:-⏸}"
+    G_DEAD="${TMUX_FZF_GLYPH_DEAD:-✝}"
+    for name in "RUNNING:1;33" "DONE:1;32" "IDLE:32" "ASK:1;31" "WAIT:36" "PARKED:2" "DEAD:2;31"; do
+        st="${name%%:*}"; dflt="${name#*:}"
+        v="TMUX_FZF_COLOR_$st"; v="${!v}"
+        [ -n "$v" ] || v="$dflt"
+        [ "$st" = "RUNNING" ] && st=RUN
+        case "$v" in
+            \#*)
+                hex="${v#\#}"
+                if [ "${#hex}" -eq 6 ]; then
+                    code=$'\e[38;2;'"$((16#${hex:0:2}))"';'$((16#${hex:2:2}))';'$((16#${hex:4:2}))'m'
+                else
+                    code=$'\e['"$dflt"'m'
+                fi ;;
+            *) code=$'\e['"$v"'m' ;;
+        esac
+        printf -v "C_$st" '%s' "$code"
+    done
+    C_ASK_B="$C_ASK"
+    case "$C_ASK" in
+        *"[1;"*) C_ASK_B="${C_ASK/\[1;/\[2;}" ;;
+        *)       C_ASK_B="${C_ASK/\[/[2;}" ;;
+    esac
+    RSTB=$'\e[0m'
+    export C_RUN C_DONE C_IDLE C_ASK C_ASK_B C_WAIT C_PARKED C_DEAD RSTB
+    export G_RUN G_DONE G_IDLE G_ASK G_WAIT G_PARKED G_DEAD
+}
+resolve_styles
 
 # ---------------------------------------------------------------------------
 # Snapshot: the panes, their agents and their states.
 # ---------------------------------------------------------------------------
 
 compute_snapshot() {
-    local tas_dir tas_now agent_re agent_roots
+    local tas_dir tas_now agent_re agent_roots gpath gnow gbr gdirty gcache gout gt fresh
     # The plugin environment (the client argument, the pane format) is only
     # needed for a fresh snapshot: a cached list is served without touching
     # tmux, and the leaner that path stays, the fewer keystrokes a reload in
@@ -392,6 +456,38 @@ compute_snapshot() {
         fi
         [ -n "$state" ] && pane_statuses+="${pid}${sep}${state}"$'\n'
     done <<< "$panes_raw"
+
+    # Git context per pane directory for the row badge — one cached
+    # "git status -b --untracked-files=no" per distinct directory, so a
+    # refresh pays at most one git call per repo, never one per keystroke.
+    # A directory that is not a repo is cached negative for the same 30s the
+    # results live, so the probe cost is paid once either way.
+    git_badges=""
+    gnow=$(date +%s)
+    while IFS= read -r gpath; do
+        [ -n "$gpath" ] || continue
+        gcache="$cache_dir/git/$(printf '%s' "$gpath" | tr -c 'A-Za-z0-9_.-' '_')"
+        gbr=""; gdirty=0; fresh=0
+        if [[ -f "$gcache" ]]; then
+            gt=()
+            mapfile -t gt < "$gcache" 2>/dev/null || gt=()
+            if [ "${#gt[@]}" -eq 3 ] && [[ "${gt[0]}" =~ ^[0-9]+$ ]] && (( gnow - gt[0] <= 30 )); then
+                fresh=1; gbr="${gt[1]}"; gdirty="${gt[2]}"
+            fi
+        fi
+        if (( fresh == 0 )); then
+            gout=$(git -C "$gpath" status --porcelain=v1 -b --untracked-files=no 2>/dev/null)
+            if [[ "${gout%%$'\n'*}" == "## "* ]]; then
+                gbr="${gout%%$'\n'*}"; gbr="${gbr#\#\# }"; gbr="${gbr%%...*}"
+                [[ "$gout" == *$'\n'* ]] && gdirty=1
+            fi
+            mkdir -p "$cache_dir/git" 2>/dev/null
+            printf '%s\n%s\n%s\n' "$gnow" "$gbr" "$gdirty" > "$gcache.tmp" 2>/dev/null \
+                && mv -f "$gcache.tmp" "$gcache" 2>/dev/null
+        fi
+        [ -n "$gbr" ] && git_badges+="${gpath}${sep}${gbr}${sep}${gdirty}"$'\n'
+    done <<< "$(printf '%s\n' "$panes_raw" | cut -d"$sep" -f9 | sort -u)"
+    export git_badges
 }
 
 # ---------------------------------------------------------------------------
@@ -405,7 +501,7 @@ compute_snapshot() {
 # /path/to/claude" reads "claude ✓" in kill/swap, not "node".
 render_flat() {
     spin_frame
-    printf '%s\n' "$panes_raw" | awk -v sep="$sep" -v spin_frame="$spin_frame_now" "$awk_prelude$dir_shrink"'
+    printf '%s\n' "$panes_raw" | awk -v sep="$sep" -v spin_frame="$spin_frame_now" -v blink=$(( spin_counter % 2 )) "$awk_prelude$dir_shrink"'
     NF >= 8 {
         cmd = $6; if ($10 in aname) cmd = aname[$10]
         st = ($1 in stat) ? stat[$1] : ""
@@ -415,7 +511,7 @@ render_flat() {
         # the detail starts with the raw tmux command (node/…), which the
         # agent name replaced above — strip either form before the body
         if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == $6)) tail = substr(tail, p + 4)
-        print $2 ": " cmd (g != "" ? " " g : "") " " dim "· " colorize(restyle(tail, $9)) rst
+        print $2 ": " cmd (g != "" ? " " g : "") " " dim "· " colorize(restyle(tail, $9)) git_badge($9) rst
     }'
 }
 
@@ -448,6 +544,7 @@ render_tree() {
         -v lastpane="${tmux_last:-}" \
         -v ps_file="$ps_tmp" \
         -v spin_frame="$spin_frame_now" \
+        -v blink=$(( spin_counter % 2 )) \
         -v mark_file="$mark_file" "$awk_prelude$dir_shrink"'
 
     BEGIN {
@@ -500,7 +597,7 @@ render_tree() {
         # either form of the prefix
         if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + 4)
         tail = restyle(tail, $9)
-        tail = colorize(tail)
+        tail = colorize(tail) git_badge($9)
         b[id] = cmd (g != "" ? " " g : "") " " dim "· " tail rst
         pn[id] = r; pt[id] = tgt; pw[id] = wk
         # the pane you came from: the most recently used pane that is not the
@@ -578,11 +675,11 @@ render_tree() {
             counts = ""
             # A space between the glyph and its count: the braille spinner is
             # a wide character and crowds the digit next to it.
-            if (cnt[s, "r"]) counts = counts " " run_c "⣽ " cnt[s, "r"] rst
-            if (cnt[s, "k"]) counts = counts " " done_c "✓ " cnt[s, "k"] rst
-            if (cnt[s, "i"]) counts = counts " " idle_c "○ " cnt[s, "i"] rst
-            if (cnt[s, "a"]) counts = counts " " ask_c "❓ " cnt[s, "a"] rst
-            if (cnt[s, "d"]) counts = counts " " dead_c "✝ " cnt[s, "d"] rst
+            if (cnt[s, "r"]) counts = counts " " run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : spin_frame) " " cnt[s, "r"] rst
+            if (cnt[s, "k"]) counts = counts " " done_c ENVIRON["G_DONE"] " " cnt[s, "k"] rst
+            if (cnt[s, "i"]) counts = counts " " idle_c ENVIRON["G_IDLE"] " " cnt[s, "i"] rst
+            if (cnt[s, "a"]) counts = counts " " ask_c ENVIRON["G_ASK"] " " cnt[s, "a"] rst
+            if (cnt[s, "d"]) counts = counts " " dead_c ENVIRON["G_DEAD"] " " cnt[s, "d"] rst
             emit(star[s] sep bold "▸ " s rst counts sep id_of[star[s]])
             nw = 0
             for (x = 1; x <= m; x++) if (wses[wslist[x]] == s) wkeys[++nw] = wslist[x]
@@ -629,6 +726,7 @@ render_picks() {
         -v mru_file="$mru_file" \
         -v excl_current=$excl_current \
         -v spin_frame="$spin_frame_now" \
+        -v blink=$(( spin_counter % 2 )) \
         -v cur="$current_pane" "$awk_prelude$dir_shrink"'
     NF >= 8 {
         id = $1; tgt = $2; ses = $3; widx = $4 + 0; wnm = $5; cmd = $6; det = $8
@@ -640,7 +738,7 @@ render_picks() {
         tail = det
         p = index(tail, " · ")
         if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + 4)
-        tail = colorize(restyle(tail, $9))
+        tail = colorize(restyle(tail, $9)) git_badge($9)
         body = cmd (g != "" ? " " g : "") " " dim "· " tail rst
         if (excl_current && tgt == cur) next
         n++
@@ -664,13 +762,13 @@ render_legend() {
         [[ -n "$state" ]] && states+="$state "
     done <<< "$pane_statuses"
     legend=""
-    [[ "$states" == *" running "* ]] && legend+=$'\e[1;33m⣽\e[0m busy  '
-    [[ "$states" == *" done "* ]] && legend+=$'\e[1;32m✓\e[0m done  '
-    [[ "$states" == *" idle "* ]] && legend+=$'\e[32m○\e[0m idle  '
-    [[ "$states" == *" ask "* ]] && legend+=$'\e[1;31m❓\e[0m waiting  '
-    [[ "$states" == *" wait "* ]] && legend+=$'\e[36m⏳\e[0m timer  '
-    [[ "$states" == *" parked "* ]] && legend+=$'\e[2m⏸\e[0m parked  '
-    [[ "$states" == *" dead "* ]] && legend+=$'\e[2;31m✝\e[0m dead  '
+    [[ "$states" == *" running "* ]] && legend+="$C_RUN${G_RUN:-⣽}$RSTB busy  "
+    [[ "$states" == *" done "* ]] && legend+="$C_DONE$G_DONE$RSTB done  "
+    [[ "$states" == *" idle "* ]] && legend+="$C_IDLE$G_IDLE$RSTB idle  "
+    [[ "$states" == *" ask "* ]] && legend+="$C_ASK$G_ASK$RSTB waiting  "
+    [[ "$states" == *" wait "* ]] && legend+="$C_WAIT$G_WAIT$RSTB timer  "
+    [[ "$states" == *" parked "* ]] && legend+="$C_PARKED$G_PARKED$RSTB parked  "
+    [[ "$states" == *" dead "* ]] && legend+="$C_DEAD$G_DEAD$RSTB dead  "
     legend+=$'\e[1;32m●\e[0m current'
     [[ "$panes_raw" == *"󰩨"* ]] && legend+=$'  \e[1;35m󰩨\e[0m zoomed'
     printf '%s' "$legend"
@@ -683,9 +781,9 @@ render_status() {
     printf '%s\n' "$pane_statuses" | awk -v sep="$sep" '
         BEGIN {
             ESC = sprintf("%c", 27); rst = ESC "[0m"
-            run_c = ESC "[1;33m"; done_c = ESC "[1;32m"; idle_c = ESC "[32m"
-            ask_c = ESC "[1;31m"; wait_c = ESC "[36m"; parked_c = ESC "[2m"
-            dead_c = ESC "[2;31m"
+            run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; idle_c = ENVIRON["C_IDLE"]
+            ask_c = ENVIRON["C_ASK"]; wait_c = ENVIRON["C_WAIT"]; parked_c = ENVIRON["C_PARKED"]
+            dead_c = ENVIRON["C_DEAD"]
         }
         {
             p = index($0, sep)
@@ -701,13 +799,13 @@ render_status() {
         }
         END {
             out = ""
-            if (cr) out = out run_c "⣽ " cr rst " "
-            if (ck) out = out done_c "✓ " ck rst " "
-            if (ci) out = out idle_c "○ " ci rst " "
-            if (ca) out = out ask_c "❓ " ca rst " "
-            if (cw) out = out wait_c "⏳ " cw rst " "
-            if (cp) out = out parked_c "⏸ " cp rst " "
-            if (cd) out = out dead_c "✝ " cd rst " "
+            if (cr) out = out run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : "⣽") " " cr rst " "
+            if (ck) out = out done_c ENVIRON["G_DONE"] " " ck rst " "
+            if (ci) out = out idle_c ENVIRON["G_IDLE"] " " ci rst " "
+            if (ca) out = out ask_c ENVIRON["G_ASK"] " " ca rst " "
+            if (cw) out = out wait_c ENVIRON["G_WAIT"] " " cw rst " "
+            if (cp) out = out parked_c ENVIRON["G_PARKED"] " " cp rst " "
+            if (cd) out = out dead_c ENVIRON["G_DEAD"] " " cd rst " "
             sub(/ $/, "", out)
             printf "%s", out
         }'
@@ -832,6 +930,15 @@ render_tick() {
     for f in "${spin_frames[@]}"; do
         content="${content//"$f"/"$frame"}"
     done
+    # The attention blink rides the same tick: the cached list holds one of
+    # the two attention colors, and the tick swaps it to the other when the
+    # frame parity says so — one file read and two substitutions, no tmux.
+    par=$(( spin_counter % 2 ))
+    if (( par == 1 )); then
+        content="${content//"$C_ASK"/"$C_ASK_B"}"
+    else
+        content="${content//"$C_ASK_B"/"$C_ASK"}"
+    fi
     printf '%s' "$content"
     printf '%s\n' "$cancel_row"
 }

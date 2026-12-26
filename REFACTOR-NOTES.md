@@ -329,6 +329,44 @@ extended agents output). Live smokes: quota popups, tasks add/picker,
 sidebar open/close, snapshot/restore, workspace tag/destroy, hook install
 + fire.
 
+## Ninth pass (UI enhancements ported from AgentsTmux, 2026-12-25)
+
+Reviewed ahmad9059/AgentsTmux (a Rust tmux sidebar: folder-grouped agent
+lists, animated status indicators, per-row git branch, usage panel with
+bars) for primary-UI ideas; ported four, all into the existing fzf board:
+
+1. **Re-skinable indicator vocabulary** (their `@sidebar_icon_*` /
+   `@sidebar_color_*`): `TMUX_FZF_GLYPH_<STATE>` / `TMUX_FZF_COLOR_<STATE>`
+   (ANSI/256 or `#RRGGBB`), resolved once per process by `resolve_styles()`
+   in `.pane-render` and exported as `C_*`/`G_*`; the awk renderers, the
+   legend and the status segment all read the one resolved table.
+2. **Attention blink** (their blinking waiting dot): the `ask` color
+   alternates bold↔dim on the animation tick via the spin counter's parity;
+   `render_tick` swaps the cached color pair — no tmux call, no new timer.
+3. **Git context badge** (their branch row): a ` ⎇branch±` segment on panes
+   whose directory is a git work tree, from one cached
+   `git status --porcelain -b --untracked-files=no` per directory per refresh
+   (30 s TTL; non-repos cached negative), appended in tree, picks and flat.
+4. **Menu usage header** (their usage panel, compacted): `quota.sh --report`
+   feeds `main.sh`'s `fzf --header` when a provider reports limits; the
+   "not logged in"/"not installed" lines are filtered, so an agent-less
+   machine gets no header at all. `TMUX_FZF_MENU_USAGE=0` opts out;
+   `TMUX_FZF_QUOTA_TIMEOUT` caps the probe at 6 s for the header.
+
+Not ported, on purpose: folder-grouped headers (the tree is already
+session ▸ window grouped), the pet, desktop notifications/sounds (the revive
+recorder and the sidecar cover the attention path), and the ratatui sidebar
+(the opt-in `agent-hub.sh` is this plugin's sidebar analogue).
+
+Bugs the new test case (`test/cases/ui.t.sh`) caught while wiring this:
+`spin_advance` never updated `spin_counter`, so the blink parity lagged a
+tick; `resolve_styles` set `C_RUNNING` while every renderer reads `C_RUN`;
+the test stub put the new path knob inside a single-quoted printf format,
+where a runtime env knob can never expand; and cases inherited the live
+`$HOME`'s tmux-agent-status sidecar, so a leftover sidecar row changed a
+pane's state under unrelated assertions — `test/lib.sh` now exports a
+sandbox `HOME`.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
@@ -371,6 +409,20 @@ sidebar open/close, snapshot/restore, workspace tag/destroy, hook install
   (`.claudeAiOauth.accessToken`) + `anthropic-beta: oauth-2025-04-20`;
   401 = expired token. Response: `limits[]` or fixed
   `five_hour`/`seven_day`/`seven_day_opus` with utilization + resets_at.
+
+- **A stub's single-quoted printf format blocks env knobs**: the stub tmux's
+  `list-panes` format in `test/lib.sh` is single-quoted, so a `${STUB_X:-…}`
+  inside it never expands at stub runtime — a knob must travel as a `%s`
+  argument computed from a variable line above the printf.
+- **Tests need a hermetic HOME**: the tmux-agent-status sidecar lives under
+  `$HOME/.cache`; a case inheriting the live HOME reads live sidecar rows and
+  a pane's state (and therefore its subprocess listing) changes under
+  unrelated assertions. `test/lib.sh` exports `HOME="$SANDBOX/home"`.
+- **AgentsTmux indicator vocabulary** (for re-reference): running = braille
+  spinner, background = orbiting dot, waiting/attention = blinking `●`/`◌` on
+  a 4-tick phase, idle = `○`, error = `◉`, unknown = `·`; colors via
+  `@sidebar_color_*` (256 or hex); per-agent git branch row; a usage panel
+  with 5h/week bars at the bottom of the sidebar.
 
 ## Deliberately NOT changing (decided, don't re-litigate)
 

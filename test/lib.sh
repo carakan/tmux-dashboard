@@ -13,7 +13,11 @@ SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/tmux-fzf-test.XXXXXX")"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STUB_BIN="$SANDBOX/bin"
 export XDG_CACHE_HOME="$SANDBOX/cache"
-mkdir -p "$STUB_BIN" "$XDG_CACHE_HOME"
+# Hermetic HOME: the tmux-agent-status sidecar lives under $HOME/.cache, and a
+# case must not inherit the live machine's entries — a sidecar row left behind
+# by a previous run would change a pane's state under a later case.
+export HOME="$SANDBOX/home"
+mkdir -p "$STUB_BIN" "$XDG_CACHE_HOME" "$HOME"
 
 # Scrub plugin, fzf and tmux-side variables the host shell may carry.
 for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FORMAT \
@@ -24,7 +28,7 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           STUB_TMUX_LOG STUB_PANE_ID STUB_LAST STUB_CURRENT \
           STUB_FZF_PICK_GREP STUB_FZF_PICK1 STUB_FZF_PICK2 STUB_FZF_VERSION \
           STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_SESSION_NAME \
-          STUB_HAVE_DEAD STUB_CURL_CODE; do
+          STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH; do
     unset "$_v"
 done
 unset _v
@@ -61,6 +65,7 @@ case "\$1" in
         *)
           case "\$*" in
             *zoomed_flag*) echo 0 ;;
+            *'#{pane_in_mode}'*) echo 0 ;;
             *'#S:#{window_index}.#{pane_index}'*) echo "\${STUB_CURRENT:-dev:2.1}" ;;
             *'#{pane_id}'*) echo "\${STUB_PANE_ID:-%1}" ;;
             *'#{session_name}:#{window_index}'*)
@@ -80,7 +85,8 @@ case "\$1" in
           printf '%%0\n%%1\n%%2\n%%3\n%%5\n%%4\n'
       else
           printf '%%1%sdev:2.1%sdev%s1%sw1%svim%s0%svim · ~/w1 [80x24]%s~/w1%s5011\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
-          printf '%%0%sdev:2.0%sdev%s0%sw0%szsh%s0%szsh · ~/w0 [80x24]%s~/w0%s5012\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
+          gpath="\${STUB_GIT_PATH:-\$HOME/w0}"
+          printf '%%0%sdev:2.0%sdev%s0%sw0%szsh%s0%szsh · %s [80x24]%s%s%s5012\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$gpath" "\$sep" "\$gpath" "\$sep"
           printf '%%2%sdev:2.2%sdev%s2%sw2%shtop%s0%shtop · $HOME/dev/authservice [80x24]%s$HOME/dev/authservice%s5013\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
           printf '%%3%sdev:2.3%sdev%s3%sw3%sclaude%s0%sclaude · ~/w3 [80x24] ●%s~/w3%s5014\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
           printf '%%5%sops:0.1%sops%s0%sw0%snode%s0%sclaude · ~/ops-wt [80x24] 󰩨%s~/ops-wt%s5015\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"

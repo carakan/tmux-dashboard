@@ -54,7 +54,7 @@ claude_lines() {
     fi
     psuffix=""
     [ -n "$plan" ] && psuffix=" — $plan"
-    resp=$(curl -s -m 15 -w $'\n%{http_code}' \
+    resp=$(curl -s -m "${TMUX_FZF_QUOTA_TIMEOUT:-15}" -w $'\n%{http_code}' \
         -H "authorization: Bearer $token" \
         -H 'anthropic-beta: oauth-2025-04-20' \
         -H 'user-agent: claude-code/2.1.202' \
@@ -184,6 +184,12 @@ codex_lines() {
 out="$(claude_lines)"
 out="$out"$'\n'"$(codex_lines)"
 out=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d')
+# --report prints the lines and exits: the menu header reads the same report
+# without a pager (main.sh), and the caller gets the empty case to filter.
+if [ "${1:-}" = "--report" ]; then
+    printf '%s\n' "$out"
+    exit 0
+fi
 if [ -z "$out" ]; then
     tmux display-message $TMUX_FZF_CLIENT_ARG 'quota: nothing to show'
     exit 0
