@@ -29,8 +29,8 @@ jobs:
           awk 'BEGIN{print "PROBE-C:" VERSION}' | sed 's/^/::error::/' || true
           # probe D: the real renderer with a fixed HOME
           mkdir -p /tmp/probehome/dev/authservice
-          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
-           scripts/.pane-render flat ) 2>&1 | head -12 | cat -v | sed 's/^/PROBE-D: /' | sed 's/^/::error::/' || true
+          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome TMUX_FZF_SHRINK_DBG=1;
+            scripts/.pane-render flat ) 2>&1 | grep -E 'SHRINK|htop|vim' | head -20 | cat -v | sed 's/^/PROBE-D: /' | sed 's/^/::error::/' || true
           # the log view needs repo rights; annotations do not, so a failure
           # reports itself through them
           grep -n -B1 -A6 '  FAIL ' /tmp/suite.log | sed 's/^/::error::/' || true

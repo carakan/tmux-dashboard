@@ -61,6 +61,7 @@ current_pane=""
 dir_shrink='
     function shrink(path,    h, n, a, i, out, c) {
         h = ENVIRON["HOME"]
+        if (SHRINK_DBG != "") printf "SHRINK in=%s h=%s style=%s\n", path, h, style > "/dev/stderr"
         if (h != "" && index(path, h) == 1) path = "~" substr(path, length(h) + 1)
         if (style == "full") return path
         n = split(path, a, "/")
@@ -124,6 +125,7 @@ dir_shrink='
         style = ENVIRON["TMUX_FZF_PANE_PATH_STYLE"]
         if (style != "fish" && style != "full" && style != "basename") style = "fish"
         if (spin_frame == "") spin_frame = "⣽"
+        SHRINK_DBG = ENVIRON["TMUX_FZF_SHRINK_DBG"]
     }'
 
 # The awk preamble every list renderer shares: the pane-id → agent-name map
