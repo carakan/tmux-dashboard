@@ -13,6 +13,7 @@ source "$CURRENT_DIR/.envs"
 mru="$CURRENT_DIR/mru.sh"
 
 file="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf-tasks"
+sep=$'\x1f'
 
 task_running() { # <pane_id> — 0 when the pane still exists
     [ -n "$1" ] || return 1
@@ -62,25 +63,56 @@ if [ "${1:-}" = "add" ]; then
     exit 0
 fi
 
-if [ ! -s "$file" ]; then
+# Agent work first: what each agent pane is doing right now, with progress,
+# from the .tasks sidecar contract or the agent's own store (omp transcripts);
+# the custom registry below stays for the dev servers and watchers.
+agent_lines="$("$CURRENT_DIR/agent-tasks.sh" 2>/dev/null)"
+registry_lines="$(tasks_lines)"
+
+if [ -z "$agent_lines" ] && [ -z "$registry_lines" ]; then
     tmux display-message $TMUX_FZF_CLIENT_ARG \
         'tasks: none recorded (tasks.sh add <command> [directory])'
     exit 0
 fi
 
-lines=$(tasks_lines)
-if [ -z "$lines" ]; then
-    tmux display-message $TMUX_FZF_CLIENT_ARG 'tasks: none recorded'
-    exit 0
+lines=""
+if [ -n "$agent_lines" ]; then
+    while IFS="$sep" read -r tag a b c; do
+        [ -n "$tag" ] || continue
+        case "$tag" in
+            '@'*)
+                lines+="${tag#@}	${a} (✔${b})"$'\n'
+                ;;
+            '#'*)
+                # the pane id rides in the tag: #<pane_id>
+                lines+="task:${tag#'#'}	${b}"$'\n'
+                ;;
+        esac
+    done <<< "$agent_lines"
+fi
+if [ -n "$registry_lines" ]; then
+    [ -n "$lines" ] && lines+=$'\n'
+    lines+="$registry_lines"
 fi
 
 ftr="$("$mru" footer tasks)"
 pick=$(printf '%s\n' "$lines" |
     "$mru" suggest tasks |
     fzf --delimiter=$'\t' --with-nth=2.. \
-    --header 'Background tasks — Enter to focus, restart or remove' ${ftr:+--footer="$ftr"})
+    --header 'Agent work and background tasks — Enter to focus, restart or remove' ${ftr:+--footer="$ftr"})
 [ -n "$pick" ] || exit 0
 "$mru" record tasks "$pick"
+
+# an agent task line focuses the agent it belongs to; a registry line keeps
+# the focus/restart/remove menu
+case "$pick" in
+    task:*)
+        pane="${pick#task:}"
+        pane="${pane%%	*}"
+        task_running "$pane" && tmux select-pane -t "$pane"
+        exit 0
+        ;;
+esac
 
 id=$(printf '%s' "$pick" | cut -f1)
 cmd=$(printf '%s' "$pick" | cut -f3)

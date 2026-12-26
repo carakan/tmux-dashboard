@@ -467,13 +467,13 @@ No API keys to configure and no `jq` required — the responses are parsed by th
 
 ## Background tasks
 
-The **tasks** entry lists long-running commands you started from tmux and whether each is still alive:
+The **tasks** entry shows two things: first **what the agents are doing** — one group per agent pane with its task list and progress (`✔2/2`, per-task `✔ done / ▶ doing / ○ todo`), read from the `${XDG_CACHE_HOME:-~/.cache}/tmux-agent-status/panes/<session>_<pane>.tasks` contract (one `state<US>text` line per task, any agent or hook can write it) or, when the agent keeps its own store on disk, replayed from it — today that is omp, whose session transcripts carry the todo tool calls; then the **custom registry** of long-running commands you started from tmux:
 
 ```sh
 scripts/tasks.sh add 'make watch' ~/project   # launches in a new window, records it
 ```
 
-The picker shows every task with its state — `running` while its pane lives, the ports it listens on (best effort, via `lsof`), or `stopped` after its command exits or you kill the window — and offers **focus** (jump to the pane), **restart** (launch a fresh one and forget the old) and **remove**. The registry is a plain file, `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-tasks`; nothing else reads or writes it. Drop `tasks` from `TMUX_FZF_ORDER` to hide the menu entry.
+The picker shows every registry task with its state — `running` while its pane lives, the ports it listens on (best effort, via `lsof`), or `stopped` after its command exits or you kill the window — and offers **focus** (jump to the pane), **restart** (launch a fresh one and forget the old) and **remove**; picking an agent task focuses the agent it belongs to. The registry is a plain file, `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-tasks`; nothing else reads or writes it. Drop `tasks` from `TMUX_FZF_ORDER` to hide the menu entry.
 
 ## Reviving closed agents
 

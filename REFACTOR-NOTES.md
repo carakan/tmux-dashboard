@@ -528,6 +528,31 @@ plugin suite and bash -n over the scripts; tag `v*` builds the board for
 linux x86_64/aarch64 and macOS x86_64/arm64 and uploads tarballs with an
 install README. Suite 21/21 twice.
 
+## Seventeenth pass (agent work in the tasks picker, 2026-12-26)
+
+The tasks entry now shows what the agents are doing, not only the custom
+registry: `scripts/agent-tasks.sh` discovers one task list per agent pane —
+the `.tasks` sidecar contract (`state<US>text`, todo|doing|done) first, and
+when the agent keeps its own store, a replay of it: omp session transcripts
+under `~/.omp/agent/sessions/<path-with-dashes>/` carry the todo tool calls,
+and the newest transcript for the pane's directory is replayed (init/list
+replaces the list, append adds, done marks). tasks.sh renders the agent
+groups with per-agent progress (`✔d/t`) above the registry, and picking an
+agent task focuses its pane.
+
+Traps found on the way, all in the replay awk: the per-item `delete order;
+delete state` wiped the items added one step earlier (the reset belongs to
+the whole call); the init branch reset without adding (it must fall through
+to the add loop); JSON array elements are separated by a bare `","`, not
+`", "`; and the contract separates state from text with the unit separator,
+so the awk's `print a, b` (tab) was unreadable by the bash consumer. Also:
+this machine's bash ships a `ps` builtin that shadows PATH for shell
+callers — stub `ps` fixtures only reach processes that exec PATH directly
+(the rust binary), never a bash `ps` call; and the case sandbox's
+XDG_CACHE_HOME is not `$HOME/.cache`, so fixtures must be written under
+`$XDG_CACHE_HOME`. Suite 21/21 twice; live smoke shows the dotfiles omp
+pane at ✔2/2 from its own transcript.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
