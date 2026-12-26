@@ -631,7 +631,19 @@ A case asserting "no preview" must match `--preview=`, not `--preview`:
 `FZF_DEFAULT_OPTS` from scripts/.envs carries `--preview-window`, which a
 loose glob swallows.
 
+## Twenty-second pass (sub-items expand on typing, 2026-12-26)
+
+The expanded child lines no longer sit in the first frame: `scripts/.menu-gen`
+emits feature lines while `FZF_QUERY` is empty and adds the `feature › sub`
+children once it is not, and the menu feeds that one generator to both the
+first frame and a `change:reload` binding — fzf exports FZF_QUERY to every
+child process, reload commands included, so the expansion happens per
+keystroke and folds back when the query is cleared. The catalog (item,
+description, sub-options per entry) travels in TMUX_FZF_MENU_CATALOG.
+
 ## Empirical facts (verified, do not re-derive)
+- fzf exports FZF_QUERY (and FZF_ACTION, FZF_KEY, …) to every child
+  process, which is what makes change:reload generators query-aware.
 - fzf 0.76: `--with-nth` transforms display AND matching; `--nth` restricts
   fields of the transformed line. To show one field but search two, keep
   both fields on the raw line and hide one with dim ANSI instead.

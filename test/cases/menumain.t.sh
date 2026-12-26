@@ -38,7 +38,34 @@ case "$(cat "$SANDBOX/fzf-dump")" in
     *) bad= ;;
 esac
 assert_eq "menu carries no preview panel" "" "$bad"
-assert_contains "entries expand their sub-items" "session › detach" "$STDIN"
+case "$STDIN" in
+    *"session › "*) bad=1 ;;
+    *) bad= ;;
+esac
+assert_eq "sub-items stay folded until typing" "" "$bad"
+case "$(cat "$SANDBOX/fzf-dump")" in
+    *change:reload*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "the menu reloads on every keystroke" "1" "$ok"
+
+# 1a. the generator folds while the query is empty and expands the child
+# lines the moment one exists
+sep=$'\x1f'
+gen_catalog=$"session${sep}switch, new, rename, detach, kill${sep}switch new rename detach kill"$'\n'"quota${sep}claude and codex usage limits"$'\n'
+out=$(TMUX_FZF_MENU_CATALOG="$gen_catalog" "$REPO_ROOT/scripts/.menu-gen")
+case "$out" in
+    *"›"*) bad=1 ;;
+    *) bad= ;;
+esac
+assert_eq "an empty query folds the sub-items" "" "$bad"
+out=$(TMUX_FZF_MENU_CATALOG="$gen_catalog" FZF_QUERY=detach "$REPO_ROOT/scripts/.menu-gen")
+assert_contains "a query expands the matching sub-items" "session › detach" "$out"
+case "$out" in
+    *"[cancel]"*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "the expanded list still offers cancel" "1" "$ok"
 
 # 1b. the description is part of the line, so a query matching it expands
 # the entry — "detach" is only a sub-option, never a feature name
@@ -50,13 +77,20 @@ assert_contains "a description match dispatches its feature" \
     "scripts/session.sh" "$(cat "$STUB_TMUX_LOG")"
 
 # 1c. an expanded child line runs its action directly: one pick, no hop
-# through the sub-picker
+# through the sub-picker. The child lines arrive on reload, so the fzf stub
+# answers with one of them instead of a line from the folded first frame.
 : > "$STUB_TMUX_LOG"
-export STUB_FZF_PICK_GREP='session › detach'
+cat > "$STUB_BIN/fzf" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '\033[2msession › detach\033[0m\n'
+STUB
+chmod +x "$STUB_BIN/fzf"
 "$REPO_ROOT/main.sh" >/dev/null 2>&1
-unset STUB_FZF_PICK_GREP
 assert_contains "expanded sub-item dispatches its action" \
     "scripts/session.sh detach" "$(cat "$STUB_TMUX_LOG")"
+# the answer stub goes back so the grep-based picker serves the next checks
+stub_fzf_pick "$SANDBOX/fzf-dump" 1
 
 # 2. picking an entry records it and dispatches its picker
 : > "$STUB_TMUX_LOG"

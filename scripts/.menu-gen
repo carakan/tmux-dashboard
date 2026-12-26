@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The quicksilver generator for the main menu. Feature lines always; the
+# expanded child lines ("feature › sub") only while a query is present, so
+# the menu opens as a flat list of features and expands its sub-items the
+# moment typing starts. fzf exports FZF_QUERY to every child process,
+# reload commands included, which is what lets the menu's
+# change:reload binding expand on each keystroke and fold back when the
+# query is cleared. The catalog arrives in TMUX_FZF_MENU_CATALOG, one
+# "item<US>description<US>space-separated sub-options" line per entry.
+sep=$'\x1f'
+esc=$(printf '\033')
+printf '%s\n' "$TMUX_FZF_MENU_CATALOG" | awk -v q="${FZF_QUERY:-}" -v sep="$sep" -v esc="$esc" '
+    NF {
+        n = split($0, f, sep)
+        if (n < 2) next
+        print f[1] sep esc "[2m" f[2] esc "[0m"
+        if (q != "" && n > 2 && f[3] != "") {
+            m = split(f[3], a, " ")
+            for (i = 1; i <= m; i++) print esc "[2m" f[1] " › " a[i] esc "[0m"
+        }
+    }
+    END { print "[cancel]" }
+'

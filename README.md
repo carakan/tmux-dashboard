@@ -379,12 +379,13 @@ The menu itself is a **quicksilver**: each feature is listed with a dim
 subtitle naming the sub-options it opens (`session` shows
 `switch, new, rename, detach, kill`), and the query searches features and
 subtitles alike — typing `detach` expands the session entry even though
-`detach` is not a feature name. The sub-options also expand under their
-entry as dim child lines (`session › detach`), so one pick dispatches that
-action directly instead of hopping through the sub-picker; every match stays
-on screen, expanded and sorted by score, the feature name stays the bright
-part, and there is no preview panel — the subtitle and the expanded children
-carry everything.
+`detach` is not a feature name. The sub-options stay folded until you type:
+the menu reloads on every keystroke and the moment the query is non-empty
+the matching sub-items expand as dim child lines (`session › detach`), so
+one pick dispatches that action directly instead of hopping through the
+sub-picker; clearing the query folds them again. The feature name stays the
+bright part, and there is no preview panel — the subtitle and the expanded
+children carry everything.
 
 The bottom of the menu is a **usage footer**: fzf's footer strip names the
 three most-used entries — by pick count, most recent first on ties — like

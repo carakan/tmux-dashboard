@@ -51,22 +51,16 @@ menu_subs() {
     esac
 }
 menu_esc=$(printf '\033')
-menu_ql=""
+# The catalog the generator reads: one "item<US>description<US>sub-options"
+# line per entry. The generator emits the flat feature list while the query
+# is empty and expands the child lines the moment typing starts.
+menu_catalog=""
 while IFS= read -r menu_item; do
     [ -n "$menu_item" ] || continue
-    menu_d="$(menu_desc "$menu_item")"
-    if [ -n "$menu_d" ]; then
-        menu_ql+="$menu_item$menu_sep$menu_esc[2m$menu_d$menu_esc[0m"$'\n'
-    else
-        menu_ql+="$menu_item"$'\n'
-    fi
-    # the sub-options expand under their entry as dim child lines: the
-    # query matches them like anything else, and one pick runs the action
-    for menu_sub in $(menu_subs "$menu_item"); do
-        menu_ql+="$menu_esc[2m$menu_item › $menu_sub$menu_esc[0m"$'\n'
-    done
+    menu_catalog+="$menu_item$menu_sep$(menu_desc "$menu_item")$menu_sep$(menu_subs "$menu_item")"$'\n'
 done <<< "$items_origin"
-items_origin="$menu_ql"
+export TMUX_FZF_MENU_CATALOG="$menu_catalog"
+menu_gen="$CURRENT_DIR/scripts/.menu-gen"
 # Menu header: the plan-quota line when a provider actually reports limits —
 # the AgentsTmux usage panel, compacted to one line. Providers that are not
 # logged in or not installed say so in the report; the header drops those
@@ -105,7 +99,10 @@ fzf_args=()
 [ -n "$hdr" ] && fzf_args+=(--header="$hdr")
 [ -n "$foot" ] && fzf_args+=(--footer="$foot")
 fzf_args+=(--ansi)
-item=$(echo "${items_origin}" | fzf "${fzf_args[@]}")
+# The same generator feeds the first frame and every keystroke: change
+# reload re-runs it with FZF_QUERY set, so sub-items expand on typing and
+# fold back when the query is cleared.
+item=$("$menu_gen" | fzf "${fzf_args[@]}" --bind "change:reload:$menu_gen")
 # Strip the dim codes, then split the pick: an expanded child line reads
 # "feature › sub" and dispatches the script with the action already
 # chosen; a feature line is "feature" plus its dim description.
