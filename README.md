@@ -329,7 +329,7 @@ so the plugin cannot turn a binding off once it is inherited.
 
 ## Preview
 
-The preview **content** is plugin functionality: `scripts/.preview` renders a pane, `scripts/.preview-session` renders a session. Preview is enabled by default; `TMUX_FZF_PREVIEW=0` removes the preview command from every picker.
+The preview **content** is plugin functionality: `scripts/.preview` renders a pane, `scripts/.preview-session` renders a session. When the board binary is built, the capture is folded by it to the preview window width (`TMUX_FZF_PREVIEW_WIDTH`, derived by `scripts/.envs` from the client geometry): long lines fold at word boundaries, overlong words hard-split, and SGR colors carry across the break, so nothing clips at the window edge. `TMUX_FZF_PREVIEW=0` removes the preview command from every picker; `TMUX_FZF_NO_RUST=1` puts the preview back on the raw capture.
 
 The preview **window** is plain `fzf` styling and follows the same rule as everything fzf-native: the plugin only provides a default, prepended to `FZF_DEFAULT_OPTS` —
 

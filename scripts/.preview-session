@@ -1,3 +1,7 @@
 #!/usr/bin/env bash
-
-[ "$1" != '[cancel]' ] && [ "$1" != '[current]' ] && echo $1 | sed 's/: .*$//' | xargs -I{} tmux capture-pane -ep -t {}:
+# Session preview: the selected line is a session header ("name: N windows
+# (created ...)"), so the target is the session name and the same extraction
+# and folding preview serves it — capturing a session shows its active pane,
+# exactly what the old "capture -t name:" line did.
+CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$CURRENT_DIR/.preview" "$1"

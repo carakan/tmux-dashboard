@@ -263,8 +263,57 @@ resolve_styles
 # Snapshot: the panes, their agents and their states.
 # ---------------------------------------------------------------------------
 
+bin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+
+# The rust snapshot fills the same globals compute_snapshot would: labeled
+# blocks (CUR/LAST/EXCL/MRU/PS single lines, then PANES/AGENTS/STATUS/GIT
+# blocks) parsed back into the shell. One failure anywhere falls through to
+# the bash body below, and TMUX_FZF_NO_RUST=1 skips it entirely.
+snapshot_rust() {
+    local out line block=""
+    out="$(TMUX_FZF_CLIENT_ARG="$TMUX_FZF_CLIENT_ARG" TMUX_FZF_PANE_CACHE="$cache_dir" \
+        "$bin" snapshot 2>/dev/null)" || return 1
+    [ -n "$out" ] || return 1
+    panes_raw=""; agent_names=""; pane_statuses=""; git_badges=""
+    block=""
+    while IFS= read -r line; do
+        case "$line" in
+            PANES) block=panes ;;
+            AGENTS) block=agents ;;
+            STATUS) block=status ;;
+            GIT) block=git ;;
+            CUR\ *) current_pane="${line#CUR }" ;;
+            LAST\ *) tmux_last="${line#LAST }" ;;
+            EXCL\ *) excl_current="${line#EXCL }" ;;
+            MRU\ *) mru_file="${line#MRU }" ;;
+            PS\ *) ps_tmp="${line#PS }" ;;
+            *)
+                case "$block" in
+                    panes) panes_raw+="${line}"$'\n' ;;
+                    agents) agent_names+="${line}"$'\n' ;;
+                    status) pane_statuses+="${line}"$'\n' ;;
+                    git) git_badges+="${line}"$'\n' ;;
+                esac
+                ;;
+        esac
+    done <<< "$out"
+    [ "$tmux_last" = "-" ] && tmux_last=""
+    [ "$mru_file" = "-" ] && mru_file=""
+    [ "$ps_tmp" = "-" ] && ps_tmp=""
+    # the trailing newline the block walk adds is not part of the contract
+    panes_raw="${panes_raw%$'\n'}"
+    agent_names="${agent_names%$'\n'}"
+    pane_statuses="${pane_statuses%$'\n'}"
+    git_badges="${git_badges%$'\n'}"
+    export agent_names pane_statuses git_badges
+    return 0
+}
+
 compute_snapshot() {
     local tas_dir tas_now agent_re agent_roots gpath gnow gbr gdirty gcache gout gt fresh
+    if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ] && snapshot_rust; then
+        return 0
+    fi
     # The plugin environment (the client argument, the pane format) is only
     # needed for a fresh snapshot: a cached list is served without touching
     # tmux, and the leaner that path stays, the fewer keystrokes a reload in
@@ -944,6 +993,23 @@ render_tick() {
 }
 
 case "$mode" in
+    snapdump)
+        # the snapshot globals in a stable shape — the migration test compares
+        # the rust path against the awk path byte for byte
+        compute_snapshot
+        # the bash builder leaves a trailing newline on the block variables
+        # and the rust parser strips it; normalize both to the same bytes
+        panes_raw="${panes_raw%$'\n'}"
+        agent_names="${agent_names%$'\n'}"
+        pane_statuses="${pane_statuses%$'\n'}"
+        git_badges="${git_badges%$'\n'}"
+        printf 'CUR=%s\nLAST=%s\nEXCL=%s\nMRU=%s\n' \
+            "$current_pane" "$tmux_last" "$excl_current" "$mru_file"
+        [ -n "$panes_raw" ] && printf 'PANES\n%s\n' "$panes_raw"
+        [ -n "$agent_names" ] && printf 'AGENTS\n%s\n' "$agent_names"
+        [ -n "$pane_statuses" ] && printf 'STATUS\n%s\n' "$pane_statuses"
+        [ -n "$git_badges" ] && printf 'GIT\n%s\n' "$git_badges"
+        ;;
     flat)
         compute_snapshot
         render_flat

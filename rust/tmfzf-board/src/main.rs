@@ -176,6 +176,604 @@ fn mru_cmd(args: Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// compute_snapshot port: the whole snapshot in one pass — tmux list-panes,
+// the process-tree walk that finds agent panes, the tmux-agent-status
+// sidecar resolution (including the wait-expiry cleanup and the status-file
+// rewrite that mirrors their reader), and the per-directory git badge cache.
+// Prints labeled blocks the bash half parses back into its globals, so the
+// two halves cannot drift: same fields, same order, same side effects.
+// ---------------------------------------------------------------------------
+const AGENT_NAMES: [&str; 13] = [
+    "claude", "codex", "gemini", "aider", "copilot", "cursor-agent", "opencode", "crush", "amp",
+    "qwen", "droid", "omp", "pi",
+];
+const LAUNCHERS: [&str; 4] = ["env", "command", "exec", "nohup"];
+const BUSY_MARKS: [&str; 25] = [
+    "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
+    "\u{2807}", "\u{280f}", "\u{28fe}", "\u{28fd}", "\u{28fb}", "\u{28ff}", "\u{28ef}", "\u{28f7}",
+    "\u{28df}", "\u{2722}", "\u{2733}", "\u{2736}", "\u{273b}", "\u{273d}", "\u{2726}",
+    "esc to interrupt", "Thinking",
+];
+
+fn base_name(s: &str) -> &str {
+    match s.rfind('/') {
+        Some(p) => &s[p + 1..],
+        None => s,
+    }
+}
+
+fn is_env_assignment(b: &str) -> bool {
+    let mut it = b.chars();
+    match it.next() {
+        None => return false,
+        Some(c) if !(c.is_ascii_alphabetic() || c == '_') => return false,
+        _ => {}
+    }
+    match b.find('=') {
+        None => false,
+        Some(eq) => b[1..eq].chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+    }
+}
+
+fn is_interpreter(b: &str) -> bool {
+    if matches!(b, "node" | "nodejs" | "bun" | "deno") {
+        return true;
+    }
+    match b.strip_prefix("python") {
+        Some(rest) => rest.chars().all(|c| c.is_ascii_digit() || c == '.'),
+        None => false,
+    }
+}
+
+fn agent_name(args: &str) -> String {
+    let fields: Vec<&str> = args.split(' ').filter(|f| !f.is_empty()).collect();
+    let mut i = 0;
+    while i < fields.len() {
+        let b = base_name(fields[i]);
+        if LAUNCHERS.contains(&b) || is_env_assignment(b) {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i >= fields.len() {
+        return String::new();
+    }
+    let b = base_name(fields[i]);
+    if AGENT_NAMES.contains(&b) {
+        return b.to_string();
+    }
+    if is_interpreter(b) {
+        for f in &fields[i + 1..] {
+            if f.starts_with('-') {
+                continue;
+            }
+            let fb = base_name(f);
+            if AGENT_NAMES.contains(&fb) {
+                return fb.to_string();
+            }
+            break;
+        }
+    }
+    String::new()
+}
+
+struct Ps {
+    children: std::collections::HashMap<String, Vec<String>>,
+    args: std::collections::HashMap<String, String>,
+}
+
+fn ps_parse(text: &str) -> Ps {
+    let mut ps = Ps {
+        children: Default::default(),
+        args: Default::default(),
+    };
+    for line in text.lines() {
+        // ps aligns columns; collapse runs of blanks like the awk does
+        let collapsed: String = line
+            .split([' ', '\t'])
+            .filter(|f| !f.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        // pid ppid STAT command — the command may itself carry spaces and
+        // stays one piece, like the awk substr arithmetic does
+        let mut it = collapsed.splitn(4, ' ');
+        let pid = match it.next() {
+            Some(p) if !p.is_empty() => p,
+            _ => continue,
+        };
+        let ppid = match it.next() {
+            Some(p) if !p.is_empty() => p,
+            _ => continue,
+        };
+        let stat = match it.next() {
+            Some(s) if !s.is_empty() => s,
+            _ => continue,
+        };
+        let cmd = match it.next() {
+            Some(c) if !c.is_empty() => c.to_string(),
+            // a STAT-only line keeps the stat as its args, like the awk
+            _ => stat.to_string(),
+        };
+        ps.children
+            .entry(ppid.to_string())
+            .or_default()
+            .push(pid.to_string());
+        ps.args.insert(pid.to_string(), cmd);
+    }
+    ps
+}
+
+/// The agent process under a pane root, iterative BFS like the awk subtree
+/// walk: first process whose args name an agent, as (pid, name).
+fn subtree_agent(root: &str, ps: &Ps) -> Option<(String, String)> {
+    let mut q: Vec<String> = vec![root.to_string()];
+    let mut qi = 0;
+    while qi < q.len() {
+        let cur = q[qi].clone();
+        qi += 1;
+        if let Some(a) = ps.args.get(&cur) {
+            let name = agent_name(a);
+            if !name.is_empty() {
+                return Some((cur, name));
+            }
+        }
+        if let Some(kids) = ps.children.get(&cur) {
+            for k in kids {
+                q.push(k.clone());
+            }
+        }
+    }
+    None
+}
+
+fn tmux_cmd(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("tmux").args(args).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn print_snapshot() -> io::Result<()> {
+    let sep = '\x1f';
+    let client: Vec<String> = std::env::var("TMUX_FZF_CLIENT_ARG")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    let mut cur_cmd: Vec<&str> = vec!["display-message", "-p"];
+    for a in &client {
+        cur_cmd.push(a);
+    }
+    cur_cmd.push("#S:#{window_index}.#{pane_index}");
+    let current_pane = tmux_cmd(&cur_cmd).unwrap_or_default();
+    let mut last_cmd: Vec<&str> = vec!["display-message", "-p"];
+    for a in &client {
+        last_cmd.push(a);
+    }
+    last_cmd.extend_from_slice(&["-t", "{last}", "#{pane_id}"]);
+    let tmux_last = tmux_cmd(&last_cmd).unwrap_or_default();
+
+    // excl_current: per-entity override wins, else the global includes,
+    // else excluded — the same precedence tmux_fzf_include_current has
+    let include = |per: String, global: String| -> bool {
+        if !per.is_empty() {
+            per != "0"
+        } else {
+            !global.is_empty()
+        }
+    };
+    let excl_current = if include(
+        std::env::var("TMUX_FZF_SWITCH_CURRENT_PANE").unwrap_or_default(),
+        std::env::var("TMUX_FZF_SWITCH_CURRENT").unwrap_or_default(),
+    ) {
+        0
+    } else {
+        1
+    };
+
+    let mru_off = std::env::var("TMUX_FZF_MRU").as_deref() == Ok("0");
+    let mru_file = if mru_off {
+        String::new()
+    } else {
+        let base = std::env::var("XDG_CACHE_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var("HOME")
+                    .map(|h| std::path::PathBuf::from(h).join(".cache"))
+                    .unwrap_or_default()
+            });
+        base.join("tmux-fzf-mru").join("pane").display().to_string()
+    };
+
+    let fmt = match std::env::var("TMUX_FZF_PANE_FORMAT") {
+        Ok(f) if !f.is_empty() => f,
+        _ => "#{pane_current_command} · #{pane_current_path}#{?pane_active, ●,}#{?window_zoomed_flag, 󰩨,}"
+            .to_string(),
+    };
+    let panes_fmt = format!(
+        "#{{pane_id}}{s}#S:#{{window_index}}.#{{pane_index}}{s}#S{s}#{{window_index}}{s}#{{window_name}}{s}#{{pane_current_command}}{s}#{{pane_dead}}{s}{fmt}{s}#{{pane_current_path}}{s}#{{pane_pid}}",
+        s = sep,
+        fmt = fmt
+    );
+    let panes_raw = tmux_cmd(&["list-panes", "-a", "-F", &panes_fmt]).unwrap_or_default();
+    let rows: Vec<Vec<String>> = panes_raw
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split(sep).map(String::from).collect())
+        .collect();
+
+    // process tree: one ps pass, children grouped by ppid
+    let ps_out = std::process::Command::new("ps")
+        .args(["-ww", "-axo", "pid=,ppid=,stat=,command="])
+        .output();
+    let ps_ok = ps_out.is_ok();
+    let ps_path = std::env::temp_dir().join(format!(
+        "tmux-fzf-ps.{}.{}.tmp",
+        std::process::id(),
+        now_epoch()
+    ));
+    let ps = match ps_out {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            std::fs::write(&ps_path, &text).ok();
+            ps_parse(&text)
+        }
+        Err(_) => Ps {
+            children: Default::default(),
+            args: Default::default(),
+        },
+    };
+    let mut agent_rows: Vec<String> = Vec::new();
+    let mut agent_roots: std::collections::HashSet<String> = Default::default();
+    for row in &rows {
+        if row.len() < 10 {
+            continue;
+        }
+        if let Some((pid, name)) = subtree_agent(&row[9], &ps) {
+            agent_roots.insert(row[9].clone());
+            agent_rows.push(format!("{}{}{}{}{}", row[9], sep, pid, sep, name));
+        }
+    }
+
+    // agent status: sidecar exact first, inference otherwise
+    let mut tas_dir = std::env::var("HOME")
+        .map(|h| std::path::PathBuf::from(h).join(".cache").join("tmux-agent-status"))
+        .unwrap_or_default();
+    if !tas_dir.is_dir() {
+        tas_dir = std::path::PathBuf::new();
+    }
+    let tas_now = now_epoch();
+    let mut pane_statuses: Vec<String> = Vec::new();
+    for row in &rows {
+        if row.len() < 10 {
+            continue;
+        }
+        let pid = &row[0];
+        let target = &row[1];
+        let sess = &row[2];
+        let _win = &row[3];
+        let _winname = &row[4];
+        let _pcmd = &row[5];
+        let dead = &row[6];
+        let _detail = &row[7];
+        let _path = &row[8];
+        let root = &row[9];
+        let _ = (&target, &sess);
+        let mut state = String::new();
+        if dead == "1" {
+            state = "dead".into();
+        } else if agent_roots.contains(root)
+            || (tas_dir.as_os_str() != ""
+                && tas_dir.join("panes").join(format!("{sess}_{pid}.agent")).is_file())
+        {
+            if tas_dir.as_os_str() != "" {
+                let panes = tas_dir.join("panes");
+                if tas_dir.join("parked").join(format!("{sess}_{pid}.parked")).is_file() {
+                    state = "parked".into();
+                } else {
+                    let wait_file = tas_dir.join("wait").join(format!("{sess}_{pid}.wait"));
+                    if wait_file.is_file() {
+                        let expiry = std::fs::read_to_string(&wait_file)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        if expiry.chars().all(|c| c.is_ascii_digit())
+                            && !expiry.is_empty()
+                            && expiry.parse::<u64>().unwrap_or(0) > tas_now
+                        {
+                            state = "wait".into();
+                        } else {
+                            // expired: clean up exactly like their reader does
+                            std::fs::remove_file(&wait_file).ok();
+                            let status_file = panes.join(format!("{pid}_?"));
+                            let _ = status_file;
+                            let status_file =
+                                tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
+                            let status = std::fs::read_to_string(&status_file)
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string();
+                            if status == "wait" {
+                                std::fs::write(&status_file, "done\n").ok();
+                            }
+                        }
+                    }
+                    if state.is_empty() {
+                        let status_file = tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
+                        let status = std::fs::read_to_string(&status_file)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        state = match status.as_str() {
+                            "working" => "running",
+                            "ask" => "ask",
+                            "wait" => "wait",
+                            "done" => "done",
+                            _ => "",
+                        }
+                        .to_string();
+                    }
+                }
+            }
+            if state.is_empty() {
+                let captured =
+                    tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"]).unwrap_or_default();
+                state = if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
+                    "running"
+                } else {
+                    "idle"
+                }
+                .to_string();
+            }
+        }
+        if !state.is_empty() {
+            pane_statuses.push(format!("{pid}{sep}{state}"));
+        }
+    }
+
+    // git badges: one cached "git status -b --untracked-files=no" per
+    // distinct directory, 30 s, negative results cached the same way
+    let cache_dir = std::env::var("TMUX_FZF_PANE_CACHE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("tmux-fzf-snap-cache.{}", std::process::id()))
+        });
+    let mut paths: Vec<String> = rows.iter().filter(|r| r.len() >= 9).map(|r| r[8].clone()).collect();
+    paths.sort();
+    paths.dedup();
+    paths.retain(|p| !p.is_empty());
+    let gnow = now_epoch();
+    let mut git_badges: Vec<String> = Vec::new();
+    for gpath in &paths {
+        let sanitized: String = gpath
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let gcache = cache_dir.join("git").join(sanitized);
+        let mut gbr = String::new();
+        let mut gdirty = 0u8;
+        let mut fresh = false;
+        if let Ok(text) = std::fs::read_to_string(&gcache) {
+            let lines: Vec<&str> = text.lines().collect();
+            if lines.len() == 3 {
+                if let Ok(epoch) = lines[0].parse::<u64>() {
+                    if gnow.saturating_sub(epoch) <= 30 {
+                        fresh = true;
+                        gbr = lines[1].to_string();
+                        gdirty = lines[2].parse::<u8>().unwrap_or(0);
+                    }
+                }
+            }
+        }
+        if !fresh {
+            let gout = std::process::Command::new("git")
+                .args(["-C", gpath, "status", "--porcelain=v1", "-b", "--untracked-files=no"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            // command substitution strips trailing newlines on the bash side;
+            // the dirty test is "there is a second line", not "a newline exists"
+            let gout = gout.trim_end_matches('\n').to_string();
+            if let Some(first) = gout.lines().next() {
+                if let Some(stripped) = first.strip_prefix("## ") {
+                    gbr = stripped.to_string();
+                    // the longest suffix matching *... — i.e. the whole
+                    // string when it ends in literal dots, like the bash
+                    if gbr.ends_with("...") {
+                        gbr.clear();
+                    }
+                }
+            }
+            if gout.contains('\n') {
+                gdirty = 1;
+            }
+            std::fs::create_dir_all(cache_dir.join("git")).ok();
+            let tmp = gcache.with_extension("tmp");
+            std::fs::write(&tmp, format!("{gnow}\n{gbr}\n{gdirty}\n")).ok();
+            std::fs::rename(&tmp, &gcache).ok();
+        }
+        if !gbr.is_empty() {
+            git_badges.push(format!("{gpath}{sep}{gbr}{sep}{gdirty}"));
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!("CUR {}\n", current_pane.trim_end_matches('\n')));
+    out.push_str(&format!(
+        "LAST {}\n",
+        if tmux_last.is_empty() { "-".into() } else { tmux_last.trim_end().to_string() }
+    ));
+    out.push_str(&format!("EXCL {}\n", excl_current));
+    out.push_str(&format!(
+        "MRU {}\n",
+        if mru_file.is_empty() { "-".into() } else { mru_file }
+    ));
+    out.push_str(&format!(
+        "PS {}\n",
+        if ps_ok { ps_path.display().to_string() } else { "-".into() }
+    ));
+    for (marker, items) in [
+        ("PANES", &panes_raw_lines(&panes_raw)),
+        ("AGENTS", &agent_rows),
+        ("STATUS", &pane_statuses),
+        ("GIT", &git_badges),
+    ] {
+        if items.is_empty() {
+            continue;
+        }
+        out.push_str(marker);
+        out.push('\n');
+        for item in items {
+            out.push_str(item);
+            out.push('\n');
+        }
+    }
+    print!("{out}");
+    Ok(())
+}
+
+// The preview window is narrower than the pane it shows, so a raw capture
+// clips its right edge. The previewer wraps instead: SGR sequences are
+// carried across a break (re-emitted at the start of the continuation so
+// the style does not leak into the next line), words fold at spaces, and a
+// word longer than the window hard-splits. Nothing is ever clipped away.
+fn wrap_line(line: &str, width: usize) -> String {
+    let width = width.max(1);
+    // split into (style, text) chunks, dropping non-SGR escape sequences
+    let mut chunks: Vec<(String, String)> = Vec::new();
+    let mut style = String::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\x1b' {
+            let mut j = i + 1;
+            if j < chars.len() && chars[j] == '[' {
+                j += 1;
+                while j < chars.len() && !('@'..='~').contains(&chars[j]) {
+                    j += 1;
+                }
+                if j < chars.len() {
+                    j += 1;
+                }
+                let seq: String = chars[i..j].iter().collect();
+                if !cur.is_empty() {
+                    chunks.push((style.clone(), cur.clone()));
+                    cur.clear();
+                }
+                if seq.ends_with('m') {
+                    style = seq;
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        cur.push(chars[i]);
+        i += 1;
+    }
+    if !cur.is_empty() {
+        chunks.push((style, cur));
+    }
+
+    let mut lines: Vec<String> = vec![chunks.first().map(|c| c.0.clone()).unwrap_or_default()];
+    let mut col = 0usize;
+    for (sty, text) in chunks {
+        let mut active = sty;
+        if lines.last().map(|l| l.is_empty()).unwrap_or(true) && col == 0 {
+            // a fresh line carries the style its content will wear
+            let last = lines.len() - 1;
+            if lines[last].is_empty() {
+                lines[last] = active.clone();
+            }
+        }
+        let mut tc: Vec<char> = text.chars().collect();
+        let mut k = 0;
+        while k < tc.len() {
+            let mut e = k;
+            while e < tc.len() && tc[e] != ' ' {
+                e += 1;
+            }
+            let wlen = e - k;
+            let mut sp = 0usize;
+            let mut t = e;
+            while t < tc.len() && tc[t] == ' ' {
+                sp += 1;
+                t += 1;
+            }
+            if col + wlen > width && col > 0 {
+                lines.push(active.clone());
+                col = 0;
+                sp = 0; // the spaces before a fold are not content
+            }
+            let mut wi = 0;
+            while wi < wlen {
+                let room = width - col;
+                let take = if room == 0 { width.min(wlen - wi) } else { room.min(wlen - wi) };
+                let seg: String = tc[k + wi..k + wi + take].iter().collect();
+                let last = lines.len() - 1;
+                lines[last].push_str(&seg);
+                col += take;
+                wi += take;
+                if wi < wlen {
+                    lines.push(active.clone());
+                    col = 0;
+                }
+            }
+            if sp > 0 && col + sp <= width {
+                let last = lines.len() - 1;
+                lines[last].push_str(&" ".repeat(sp));
+                col += sp;
+            }
+            k = t;
+        }
+    }
+    let mut out = String::new();
+    for l in lines {
+        out.push_str(l.trim_end_matches(' '));
+        out.push('\n');
+    }
+    out
+}
+
+fn print_preview(target: &str) -> io::Result<()> {
+    let captured =
+        tmux_cmd(&["capture-pane", "-ep", "-t", target]).unwrap_or_default();
+    let width: usize = std::env::var("TMUX_FZF_PREVIEW_WIDTH")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|w| *w > 0)
+        .unwrap_or(80);
+    let mut out = String::new();
+    for line in captured.lines() {
+        out.push_str(&wrap_line(line, width));
+    }
+    print!("{out}");
+    Ok(())
+}
+
+fn panes_raw_lines(raw: &str) -> Vec<String> {
+    raw.lines().filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
 /// Read the bash contract; `None` when the producer could not run at all.
 fn fetch() -> Option<Vec<Agent>> {
     // TMUX_FZF_AGENTS_SNAPSHOT reads a captured snapshot instead of asking the
@@ -719,6 +1317,8 @@ fn usage() {
          \x20       segment  colored status-segment line (status-bar contract)\n\
          \x20       parse-claude / parse-codex  quota JSON on stdin -> TSV lines\n\
          \x20       mru record|last|top|footer|prune|file [<ns>]  picker recency logs\n\
+         \x20       snapshot  compute_snapshot port (blocks the bash half parses)\n\
+         \x20       preview <target>  folded pane capture for the fzf preview window\n\
          \n\
          reads the bash contract `$TMUX_FZF_DIR/scripts/.pane-render agents`; the\n\
          plugin's agent detection and state inference stay in bash."
@@ -738,6 +1338,10 @@ fn main() -> io::Result<()> {
         Some("parse-codex") => return parse_codex(),
         Some("mru") => {
             return mru_cmd(std::env::args().skip(2).collect::<Vec<String>>())
+        }
+        Some("snapshot") => return print_snapshot(),
+        Some("preview") => {
+            return print_preview(std::env::args().nth(2).unwrap_or_default().as_str())
         }
         Some("--help") | Some("-h") | Some("help") => {
             usage();

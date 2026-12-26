@@ -1,14 +1,27 @@
 #!/usr/bin/env bash
-# Preview key extraction. The pane tree lines carry their jump target as
-# field 1 before the unit separator; every other picker and the flat pane
-# lists keep the historical "S:W.P: display" shape parsed by sed.
+# Preview: extract the jump target from the selected line, then capture the
+# pane. The pane tree lines carry their jump target as field 1 before the
+# unit separator; every other picker and the flat pane lists keep the
+# historical "S:W.P: display" shape, cut at the first ": ".
+#
+# The capture itself goes through the rust board when it is built: the
+# preview window is narrower than the pane, and the binary folds long lines
+# (word fold at spaces, hard split for overlong words, SGR colors carried
+# across the break) instead of letting them clip at the window edge. The
+# fold width is TMUX_FZF_PREVIEW_WIDTH, which scripts/.envs derives from the
+# client geometry; with no binary or TMUX_FZF_NO_RUST=1 the raw capture runs
+# unchanged.
 sep=$'\x1f'
+CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ "$1" == *"$sep"* ]]; then
     target="${1%%"$sep"*}"
 else
-    # flat "S:W.P: display" line: cut at the first ": " in bash — the preview
-    # runs on every cursor move, so it earns no sed or xargs fork
+    # the preview runs on every cursor move, so it earns no sed or xargs fork
     target="${1%%: *}"
 fi
-[ "$target" == '[cancel]' ] || [ "$target" == '[current]' ] \
-    || tmux capture-pane -ep -t "$target"
+[ "$target" == '[cancel]' ] || [ "$target" == '[current]' ] && exit 0
+bin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ]; then
+    exec "$bin" preview "$target"
+fi
+tmux capture-pane -ep -t "$target"

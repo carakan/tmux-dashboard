@@ -85,6 +85,14 @@ else
 fi
 if [ "$TMUX_FZF_PREVIEW" == 1 ]; then
   plugin_opts="$plugin_opts --preview-window :follow"
+  if [ "$compact_client" != "1" ]; then
+    # The preview window is fzf's split of the popup, not the whole popup:
+    # the fold width the previewer wraps the capture to is a conservative
+    # slice of the client, so long lines fold inside the window instead of
+    # clipping at its edge. A user's own --preview-window size may differ;
+    # wrapping narrower than the window is the safe direction.
+    export TMUX_FZF_PREVIEW_WIDTH=$(( ${TMUX_FZF_CLIENT_WIDTH:-120} * 40 / 100 ))
+  fi
 fi
 export FZF_DEFAULT_OPTS="$plugin_opts${FZF_DEFAULT_OPTS:+ ${FZF_DEFAULT_OPTS}}${plugin_opts_tail:+ $plugin_opts_tail}"
 

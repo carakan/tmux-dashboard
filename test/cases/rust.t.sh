@@ -88,7 +88,37 @@ got="$("$bin" status 2>/dev/null | head -1)"
 unset TMUX_FZF_AGENTS_SNAPSHOT
 assert_eq "status summary counts the contract" "$exp" "$got"
 
-# 5. the crate's own unit tests, when cargo is available
+# 5. compute_snapshot parity: the rust snapshot fills the same globals the
+#    bash body does — snapdump dumps them in a stable shape for comparison.
+#    Run the awk side first: it populates the git cache and the wait-expiry
+#    cleanup, and the rust side must read the same state back.
+a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
+b="$("$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
+assert_eq "snapshot parity rust vs awk" "$a" "$b"
+
+# 6. the previewer folds long lines to the window width instead of clipping:
+#    nothing is cut away (the first and last tokens survive) and no line is
+#    wider than the fold width
+cat > "$STUB_BIN/tmux" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    capture-pane)
+        printf 'start %s end\n' "$(seq -s x 200 | tr -d '\n')"
+        ;;
+esac
+STUB
+chmod +x "$STUB_BIN/tmux"
+pv="$(TMUX_FZF_PREVIEW_WIDTH=40 "$bin" preview '%9')"
+pv_max="$(printf '%s' "$pv" | sed 's/\x1b\[[0-9;]*m//g' |
+    awk '{ if (length($0) > m) m = length($0) } END { print m }')"
+assert_eq "preview wraps to the fold width" "40" "$pv_max"
+case "$pv" in
+    *start*end*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "preview folds without clipping" "1" "$ok"
+
+# 7. the crate's own unit tests, when cargo is available
 if command -v cargo >/dev/null 2>&1; then
     # cargo -q ends its output with a blank line; pin the result line itself
     out="$(cd "$REPO_ROOT/rust/tmfzf-board" && HOME="$REAL_HOME" cargo test -q 2>&1 |

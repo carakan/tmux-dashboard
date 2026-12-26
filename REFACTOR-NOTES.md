@@ -480,6 +480,27 @@ character" and the prune live-set came back empty); and an order assertion
 about list construction must clear the namespace first, because an earlier
 pick in the same case legitimately hoists.
 
+## Fifteenth pass (compute_snapshot + previewer in rust, 2026-12-26)
+
+`compute_snapshot` moved into the binary as `tmfzf-board snapshot`: the
+tmux list-panes pass, the process-tree agent walk, the sidecar resolution
+including the wait-expiry cleanup and status-file rewrite, and the per-
+directory git badge cache with its 30 s negative caching. It prints labeled
+blocks (CUR/LAST/EXCL/MRU/PS lines, PANES/AGENTS/STATUS/GIT blocks) that
+`.pane-render` parses back into the same globals the bash body fills, so
+one `snapdump` mode dumps both paths for the parity check — byte-identical
+on the live server and in the stub sandbox. The ps parse was the trap:
+`splitn(3)` on a pid/ppid/stat/command line makes the ppid field the args
+source; the command is field four and may carry spaces.
+
+The previewers (`scripts/.preview`, `.preview-session`) now run the capture
+through `tmfzf-board preview <target>`: the preview window is narrower than
+the pane, so the binary folds long lines to `TMUX_FZF_PREVIEW_WIDTH` (a
+conservative slice of the client, exported by `.envs`) — word fold, hard
+split for overlong words, SGR re-emitted at each continuation — instead of
+letting the right edge clip. `.preview-session` is now a two-line delegate
+to `.preview`; the session target extraction is identical.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
