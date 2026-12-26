@@ -421,6 +421,20 @@ Verified byte-identical against the awk originals: the live segment, claude
 fixed-field and `limits[]` fixtures, and a codex rateLimits line. Suite
 19/19 exercises the Rust paths (the tests run against the built binary).
 
+## Twelfth pass (menu usage footer + cancellation feedback, 2026-12-25)
+
+The launcher menu (`main.sh`) now keeps a usage log — one outcome per line at
+`${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-menu-usage`, capped at the last 500 —
+and renders the three most-used entries plus a cancelled counter in fzf's
+footer strip (`★ window ×2 · session ×2 · quota ×1 · cancelled ×1`), so the
+bottom of the main window carries the recency signal without moving any list
+entry. Cancellations are logged and announced (`tmux-fzf: menu cancelled` on
+the status line) instead of closing in silence.
+
+New case `test/cases/menumain.t.sh` (7 checks: footer content and ordering
+with recency tie-break, untouched list, pick logged + dispatched, cancel
+logged + announced, silent footer on a fresh install). Suite 20/20.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
@@ -472,6 +486,10 @@ fixed-field and `limits[]` fixtures, and a codex rateLimits line. Suite
   `$HOME/.cache`; a case inheriting the live HOME reads live sidecar rows and
   a pane's state (and therefore its subprocess listing) changes under
   unrelated assertions. `test/lib.sh` exports `HOME="$SANDBOX/home"`.
+- **Per-case tmux stubs override lib.sh's**: a case that replaces the stub
+  must special-case `#{pane_in_mode}`, or `main.sh` keeps `copy-mode` in the
+  menu and the first stub pick becomes `copy-mode` instead of the first
+  ORDER entry.
 - **awk's line-joining hides newlines from shape-sniffers**: quota.sh's awk
   builds `body` by concatenating `$0`, so its `[ ]*` separators never see
   newlines; a Rust parser reading the same JSON on stdin does, and a splitter

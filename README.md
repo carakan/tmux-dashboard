@@ -353,6 +353,15 @@ You can also use this variable to disable unwanted features. For example, to dis
 TMUX_FZF_ORDER="session|window|pane|command|keybinding"
 ```
 
+The bottom of the menu is a **usage footer**: fzf's footer strip names the
+three most-used entries — by pick count, most recent first on ties — like
+`★ window ×2 · session ×2 · quota ×1`, plus a counter of cancelled opens.
+The log is one outcome per line at `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-menu-usage`,
+capped at the last 500; a fresh install keeps the footer silent until the
+first pick. Cancellations are no longer silent: closing the menu with Esc or
+`[cancel]` records a `cancel` line and announces `tmux-fzf: menu cancelled`
+on the status line.
+
 ## Format
 
 For some reasons, you may want to customize format of panes, windows, sessions listed in fzf. There are three variables to complete this work:
