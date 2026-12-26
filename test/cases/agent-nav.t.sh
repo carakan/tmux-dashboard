@@ -49,4 +49,17 @@ assert_contains "next from a shell starts at the first agent" "select-pane -t %0
 log=$(nav %1 prev)
 assert_contains "prev from a shell starts at the last agent" "select-pane -t %5" "$log"
 
+# parity: the rust cycle choice and the bash wrap arithmetic must pick the
+# same pane from every start, wrapping included
+for pair in "%3 next" "%5 next" "%0 prev" "%3 prev" "%1 next" "%1 prev"; do
+    set -- $pair
+    : > "$STUB_TMUX_LOG"
+    STUB_PANE_ID="$1" TMUX_FZF_MRU=0 "$REPO_ROOT/scripts/agent-nav.sh" "$2" >/dev/null 2>&1
+    r="$(grep -m1 'select-pane' "$STUB_TMUX_LOG")"
+    : > "$STUB_TMUX_LOG"
+    STUB_PANE_ID="$1" TMUX_FZF_MRU=0 TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/agent-nav.sh" "$2" >/dev/null 2>&1
+    b="$(grep -m1 'select-pane' "$STUB_TMUX_LOG")"
+    assert_eq "cycle parity for $1 $2" "$b" "$r"
+done
+
 finish "agent-nav.t.sh"

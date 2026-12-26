@@ -31,20 +31,27 @@ rev_lines() { # rev_lines <file> [max] — the last <max> lines, newest first
     done
 }
 
-now=$(date +%s)
-idx=0
-entries=""
-while IFS=$'\t' read -r ts pid ses widx path kind; do
-    [ -n "$pid" ] && [ -n "$kind" ] || continue
-    idx=$((idx + 1))
-    age=$((now - ts))
-    [ "$age" -lt 0 ] && age=0
-    if [ "$age" -lt 60 ]; then ago="${age}s ago"
-    elif [ "$age" -lt 3600 ]; then ago="$((age / 60))m ago"
-    elif [ "$age" -lt 86400 ]; then ago="$((age / 3600))h ago"
-    else ago="$((age / 86400))d ago"; fi
-    entries="${entries}${idx}"$'\t'"${ago}"$'\t'"${ses}:${widx}"$'\t'"${kind}"$'\t'"${path}"$'\n'
-done <<< "$(rev_lines "$file" 20)"
+bin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ]; then
+    # the row shaping and the age buckets live in the rust half; the loop
+    # below is the TMUX_FZF_NO_RUST=1 fallback the parity checks pin against
+    entries="$("$bin" revive)"
+else
+    now=$(date +%s)
+    idx=0
+    entries=""
+    while IFS=$'\t' read -r ts pid ses widx path kind; do
+        [ -n "$pid" ] && [ -n "$kind" ] || continue
+        idx=$((idx + 1))
+        age=$((now - ts))
+        [ "$age" -lt 0 ] && age=0
+        if [ "$age" -lt 60 ]; then ago="${age}s ago"
+        elif [ "$age" -lt 3600 ]; then ago="$((age / 60))m ago"
+        elif [ "$age" -lt 86400 ]; then ago="$((age / 3600))h ago"
+        else ago="$((age / 86400))d ago"; fi
+        entries="${entries}${idx}"$'\t'"${ago}"$'\t'"${ses}:${widx}"$'\t'"${kind}"$'\t'"${path}"$'\n'
+    done <<< "$(rev_lines "$file" 20)"
+fi
 
 if [ -z "$entries" ]; then
     tmux display-message $TMUX_FZF_CLIENT_ARG 'revive: nothing recorded yet'

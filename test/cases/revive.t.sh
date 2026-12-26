@@ -44,4 +44,19 @@ log=$(cat "$STUB_TMUX_LOG")
 assert_contains "claude resumes with --continue" "claude --continue" "$log"
 assert_contains "the window is named after the agent" "-n claude" "$log"
 
+# parity: the rust row shaping and the bash loop must agree. The ages are
+# frozen an hour old first so the "s ago" column cannot race the clock
+# between the two runs.
+now=$(date +%s)
+awk -v n=$((now - 3600)) 'BEGIN { FS = OFS = "\t" } { $1 = n } 1' "$file" > "$file.t"
+mv "$file.t" "$file"
+
+stub_fzf_pick "$SANDBOX/fzf-par-r" 1
+"$REPO_ROOT/scripts/revive.sh" >/dev/null 2>&1
+r="$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-par-r" | sed 1d)"
+stub_fzf_pick "$SANDBOX/fzf-par-n" 1
+TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/revive.sh" >/dev/null 2>&1
+n="$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-par-n" | sed 1d)"
+assert_eq "revive entries parity rust vs bash" "$n" "$r"
+
 finish "revive.t.sh"

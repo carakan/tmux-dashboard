@@ -31,6 +31,13 @@ sep=$'\x1f'
 tas_dir="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-agent-status"
 omp_sessions="${OMP_SESSION_DIR:-$HOME/.omp/agent/sessions}"
 
+# The discovery and the transcript replay live in the rust half; the body
+# below is the TMUX_FZF_NO_RUST=1 fallback the parity checks pin against.
+bin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ]; then
+    exec "$bin" agent-tasks
+fi
+
 # Replay one omp transcript: the todo tool calls in order become the task
 # list. init/list replaces, append adds, done marks; later calls win.
 omp_replay() { # omp_replay <jsonl>

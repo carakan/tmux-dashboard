@@ -121,4 +121,18 @@ esac
 assert_eq "the picker shows agent work first" "1" "$ok"
 assert_contains "picking a task focuses its agent" "select-pane %9" "$(cat "$STUB_TMUX_LOG")"
 
+# parity: the rust half and the bash fallback must agree line for line, for
+# the agent work and for the registry rows alike
+a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/agent-tasks.sh" 2>/dev/null)"
+b="$("$REPO_ROOT/scripts/agent-tasks.sh" 2>/dev/null)"
+assert_eq "agent-tasks parity rust vs bash" "$a" "$b"
+
+: > "$STUB_TMUX_LOG"; rm -f "$SANDBOX/fzf.count"
+STUB_FZF_PICK1=1 STUB_FZF_PICK2=1 "$REPO_ROOT/scripts/tasks.sh" >/dev/null 2>&1
+r="$(cat "$SANDBOX/fzf-stdin.1")"
+rm -f "$SANDBOX/fzf.count"
+STUB_FZF_PICK1=1 STUB_FZF_PICK2=1 TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/tasks.sh" >/dev/null 2>&1
+n="$(cat "$SANDBOX/fzf-stdin.1")"
+assert_eq "tasks picker parity rust vs bash" "$n" "$r"
+
 finish "tasks.t.sh"

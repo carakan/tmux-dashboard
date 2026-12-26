@@ -32,6 +32,13 @@ task_port() { # <pane_id> — the first TCP port its process tree listens on
 }
 
 tasks_lines() {
+    # the registry rows and their live state live in the rust half; the body
+    # below is the TMUX_FZF_NO_RUST=1 fallback the parity checks pin against
+    local bin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+    if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ]; then
+        "$bin" tasks
+        return 0
+    fi
     [ -s "$file" ] || return 0
     local id cmd path pane state port
     while IFS=$'\t' read -r id cmd path pane; do

@@ -697,7 +697,7 @@ fn wrap_line(line: &str, width: usize) -> String {
     let mut lines: Vec<String> = vec![chunks.first().map(|c| c.0.clone()).unwrap_or_default()];
     let mut col = 0usize;
     for (sty, text) in chunks {
-        let mut active = sty;
+        let active = sty;
         if lines.last().map(|l| l.is_empty()).unwrap_or(true) && col == 0 {
             // a fresh line carries the style its content will wear
             let last = lines.len() - 1;
@@ -705,7 +705,7 @@ fn wrap_line(line: &str, width: usize) -> String {
                 lines[last] = active.clone();
             }
         }
-        let mut tc: Vec<char> = text.chars().collect();
+        let tc: Vec<char> = text.chars().collect();
         let mut k = 0;
         while k < tc.len() {
             let mut e = k;
@@ -1569,6 +1569,421 @@ fn print_status() -> io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Agent work, the task registry, the revive log and the agent cycle: the
+// computation that used to live in bash moved here; each script keeps its
+// former body as the TMUX_FZF_NO_RUST=1 fallback.
+// ---------------------------------------------------------------------------
+
+const SEPU: char = '\x1f';
+
+fn cache_home() -> std::path::PathBuf {
+    std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".cache"))
+                .unwrap_or_default()
+        })
+}
+
+/// Re-run our own snapshot and split it into its blocks. The agent-work and
+/// cycle commands need exactly what the snapshot already computes — pane
+/// rows, agent names, pane states — and re-deriving it here would be a
+/// second source of truth.
+fn self_snapshot() -> Option<Vec<(String, Vec<String>)>> {
+    let exe = std::env::current_exe().ok()?;
+    let out = std::process::Command::new(exe).arg("snapshot").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        if line == "PANES" || line == "AGENTS" || line == "STATUS" || line == "GIT" {
+            blocks.push((line.to_string(), Vec::new()));
+            continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(last) = blocks.last_mut() {
+            last.1.push(line.to_string());
+        }
+    }
+    Some(blocks)
+}
+
+fn snap_block<'a>(blocks: &'a [(String, Vec<String>)], name: &str) -> &'a [String] {
+    blocks
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_slice())
+        .unwrap_or(&[])
+}
+
+/// The agents contract: pane id, target, path and kind for every pane with a
+/// non-empty, non-dead state, in server order — the same filter
+/// `.pane-render agents` applies, read back from the snapshot's own blocks.
+fn agents_contract(blocks: &[(String, Vec<String>)]) -> Vec<(String, String, String, String)> {
+    let mut aname: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for line in snap_block(blocks, "AGENTS") {
+        let f: Vec<&str> = line.split(SEPU).collect();
+        if f.len() >= 3 {
+            aname.insert(f[0].to_string(), f[2].to_string());
+        }
+    }
+    let mut st: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for line in snap_block(blocks, "STATUS") {
+        let f: Vec<&str> = line.split(SEPU).collect();
+        if f.len() >= 2 {
+            st.insert(f[0].to_string(), f[1].to_string());
+        }
+    }
+    let mut out = Vec::new();
+    for line in snap_block(blocks, "PANES") {
+        let f: Vec<&str> = line.split(SEPU).collect();
+        if f.len() < 10 {
+            continue;
+        }
+        match st.get(f[0]) {
+            Some(s) if !s.is_empty() && s != "dead" => {}
+            _ => continue,
+        }
+        let kind = aname.get(f[9]).cloned().unwrap_or_else(|| "?".to_string());
+        out.push((f[0].to_string(), f[1].to_string(), f[8].to_string(), kind));
+    }
+    out
+}
+
+/// Replay one omp transcript: the todo tool calls in order become the task
+/// list. init/list replaces, append adds, done marks; later calls win — the
+/// same semantics, trap for trap, as the awk replay this replaced: the text
+/// map survives an init (only the order and the states reset), and a done
+/// naming an unknown item marks nothing.
+fn omp_replay(text: &str) -> Vec<(String, String)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut state: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut known: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for line in text.lines() {
+        if !line.contains("\"name\":\"todo\"") {
+            continue;
+        }
+        // the awk op match is [a-z]+ and stops at the first non-lowercase
+        let op = json_str(line, "op")
+            .map(|o| {
+                o.chars()
+                    .take_while(|c| c.is_ascii_lowercase())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let mut vals: Vec<String> = Vec::new();
+        if let Some(items) = json_arr(line, "items") {
+            // JSON array elements are separated by a bare quote-comma-quote
+            for piece in items.split("\",\"") {
+                let v = piece.trim_matches('"').to_string();
+                if !v.is_empty() {
+                    vals.push(v);
+                }
+            }
+        }
+        if op == "init" || op == "list" {
+            order.clear();
+            state.clear();
+        } else if op == "done" {
+            for v in &vals {
+                if known.contains_key(v) {
+                    state.insert(v.clone(), "done".to_string());
+                }
+            }
+            continue;
+        }
+        for v in &vals {
+            if state.contains_key(v) {
+                continue;
+            }
+            if !order.contains(v) {
+                order.push(v.clone());
+            }
+            known.insert(v.clone(), v.clone());
+            state.insert(v.clone(), "todo".to_string());
+        }
+    }
+    let mut out = Vec::new();
+    for o in &order {
+        let st = state.get(o).cloned().unwrap_or_default();
+        out.push((st, o.clone()));
+    }
+    out
+}
+
+/// One line per contract line: state and text split on the unit separator,
+/// the text left-trimmed; empty texts drop.
+fn contract_tasks(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut f = line.splitn(2, SEPU);
+        let st = f.next().unwrap_or_default().to_string();
+        let tx = f.next().unwrap_or_default().trim_start().to_string();
+        if tx.is_empty() {
+            continue;
+        }
+        out.push((st, tx));
+    }
+    out
+}
+
+fn agent_tasks_cmd() -> io::Result<()> {
+    let blocks = match self_snapshot() {
+        Some(b) => b,
+        None => return Ok(()),
+    };
+    let tas_dir = cache_home().join("tmux-agent-status").join("panes");
+    let omp_sessions = std::env::var("OMP_SESSION_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var("HOME")
+                .map(|h| {
+                    std::path::PathBuf::from(h)
+                        .join(".omp")
+                        .join("agent")
+                        .join("sessions")
+                })
+                .unwrap_or_default()
+        });
+    let home = format!("{}/", std::env::var("HOME").unwrap_or_default());
+    let mut out = String::new();
+    for (pid, target, path, kind) in &agents_contract(&blocks) {
+        let sess = target.split(':').next().unwrap_or_default();
+        let mut file: Option<std::path::PathBuf> = None;
+        let mut replay = false;
+        // the sidecar keys by session and pane id, like the status files
+        let sidecar = tas_dir.join(format!("{sess}_{pid}.tasks"));
+        if sidecar.is_file() {
+            file = Some(sidecar);
+        } else if kind == "omp" && omp_sessions.is_dir() {
+            let direct = omp_sessions.join(path.replace('/', "-"));
+            let dir = if direct.is_dir() {
+                direct
+            } else {
+                omp_sessions.join(format!("-{}", path.strip_prefix(&home).unwrap_or(path)))
+            };
+            if dir.is_dir() {
+                let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                            continue;
+                        }
+                        let mt = entry
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::UNIX_EPOCH);
+                        let better = match &newest {
+                            Some((t, _)) => mt > *t,
+                            None => true,
+                        };
+                        if better {
+                            newest = Some((mt, p));
+                        }
+                    }
+                }
+                if let Some((_, p)) = newest {
+                    file = Some(p);
+                    replay = true;
+                }
+            }
+        }
+        let Some(file) = file else { continue };
+        let tasks = match std::fs::read_to_string(&file) {
+            Ok(t) if replay => omp_replay(&t),
+            Ok(t) => contract_tasks(&t),
+            Err(_) => Vec::new(),
+        };
+        let done = tasks.iter().filter(|(s, _)| s == "done").count();
+        let total = tasks.len();
+        if total == 0 {
+            continue;
+        }
+        let label = format!("{} {}", kind, base_name(path));
+        out.push_str(&format!("@{pid}{SEPU}{label}{SEPU}{done}/{total}\n"));
+        for (st, tx) in &tasks {
+            let g = match st.as_str() {
+                "done" => "✔",
+                "doing" => "▶",
+                _ => "○",
+            };
+            out.push_str(&format!("#{pid}{SEPU}{st}{SEPU}{g} {tx}\n"));
+        }
+    }
+    print!("{out}");
+    Ok(())
+}
+
+/// The first TCP port the pane's process tree listens on, or nothing: the
+/// pane pid plus its children through one ps pass, then lsof's LISTEN rows.
+fn task_port(pane: &str) -> Option<String> {
+    let pid = tmux_cmd(&["display-message", "-p", "-t", pane, "#{pane_pid}"])?.trim().to_string();
+    if pid.is_empty() {
+        return None;
+    }
+    let mut pids = vec![pid.clone()];
+    if let Some(text) = tmux_cmd(&["ps", "-axo", "pid=,ppid="]) {
+        for line in text.lines() {
+            let mut f = line.split_whitespace();
+            let (Some(p), Some(pp)) = (f.next(), f.next()) else { continue };
+            if pp == pid.as_str() {
+                pids.push(p.to_string());
+            }
+        }
+    }
+    let out = std::process::Command::new("lsof")
+        .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p"])
+        .arg(pids.join(","))
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    for (i, line) in text.lines().enumerate() {
+        if i == 0 {
+            continue; // the header
+        }
+        let name = line.split_whitespace().nth(8)?;
+        // the port follows the last colon of the NAME column
+        let port = name.rsplit_once(':')?.1;
+        if !port.is_empty() {
+            return Some(port.to_string());
+        }
+    }
+    None
+}
+
+fn tasks_cmd() -> io::Result<()> {
+    let file = cache_home().join("tmux-fzf-tasks");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Ok(());
+    };
+    let live: std::collections::HashSet<String> =
+        tmux_cmd(&["list-panes", "-a", "-F", "#{pane_id}"])
+            .map(|t| t.lines().map(String::from).collect())
+            .unwrap_or_default();
+    let mut out = String::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let id = f.first().copied().unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let pane = f.get(3).copied().unwrap_or_default();
+        let mut state = "stopped".to_string();
+        if !pane.is_empty() && live.contains(pane) {
+            // the bash format is "running :8080", space and all
+            state = match task_port(pane) {
+                Some(port) => format!("running :{port}"),
+                None => "running".to_string(),
+            };
+        }
+        out.push_str(&format!(
+            "{id}\t{state}\t{}\t{}\n",
+            f.get(1).copied().unwrap_or_default(),
+            f.get(2).copied().unwrap_or_default()
+        ));
+    }
+    print!("{out}");
+    Ok(())
+}
+
+fn revive_cmd() -> io::Result<()> {
+    let file = cache_home().join("tmux-fzf-revive");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Ok(());
+    };
+    let now = now_epoch();
+    let mut out = String::new();
+    let mut idx = 0;
+    for line in text.lines().rev().take(20) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let (Some(ts), Some(pid), Some(ses), Some(widx), Some(path), Some(kind)) = (
+            f.first(),
+            f.get(1),
+            f.get(2),
+            f.get(3),
+            f.get(4),
+            f.get(5),
+        ) else {
+            continue;
+        };
+        if pid.is_empty() || kind.is_empty() {
+            continue;
+        }
+        let age = now.saturating_sub(ts.parse::<u64>().unwrap_or(0));
+        let ago = ago_str(age);
+        idx += 1;
+        out.push_str(&format!("{idx}\t{ago}\t{ses}:{widx}\t{kind}\t{path}\n"));
+    }
+    print!("{out}");
+    Ok(())
+}
+
+/// The age bucket the revive log renders, the same thresholds and rounding
+/// the bash half used.
+fn ago_str(age: u64) -> String {
+    if age < 60 {
+        format!("{age}s ago")
+    } else if age < 3600 {
+        format!("{}m ago", age / 60)
+    } else if age < 86400 {
+        format!("{}h ago", age / 3600)
+    } else {
+        format!("{}d ago", age / 86400)
+    }
+}
+
+/// The pane id the next/prev direction lands on from `cur`, wrapping at
+/// either end; nothing when there are no agents or the pick is the pane
+/// itself. The order is the server's own, dead panes already excluded.
+fn cycle_target<'a>(ids: &[&'a str], direction: &str, cur: &str) -> Option<&'a str> {
+    let n = ids.len();
+    if n == 0 {
+        return None;
+    }
+    let target = match ids.iter().position(|x| *x == cur) {
+        None => {
+            if direction == "prev" {
+                ids[n - 1]
+            } else {
+                ids[0]
+            }
+        }
+        Some(i) => {
+            if direction == "prev" {
+                ids[(i + n - 1) % n]
+            } else {
+                ids[(i + 1) % n]
+            }
+        }
+    };
+    if target == cur {
+        None
+    } else {
+        Some(target)
+    }
+}
+
+fn cycle_cmd(direction: String, cur: String) -> io::Result<()> {
+    let blocks = match self_snapshot() {
+        Some(b) => b,
+        None => return Ok(()),
+    };
+    let agents = agents_contract(&blocks);
+    let ids: Vec<&str> = agents.iter().map(|(id, _, _, _)| id.as_str()).collect();
+    if let Some(target) = cycle_target(&ids, &direction, &cur) {
+        println!("{target}");
+    }
+    Ok(())
+}
+
 fn usage() {
     println!(
         "tmfzf-board — live agent board for tmux-fzf (ratatui)\n\
@@ -1585,6 +2000,9 @@ fn usage() {
          \x20       mru record|last|top|footer|prune|file [<ns>]  picker recency logs\n\
          \x20       snapshot  compute_snapshot port (blocks the bash half parses)\n\
          \x20       preview <target>  folded pane capture for the fzf preview window\n\
+         \x20       agent-tasks / tasks / revive / cycle <dir> <pane>\n\
+         \x20                 the agent work, registry, revive log and cycle\n\
+         \x20                 computations the bash pickers delegate to\n\
          \n\
          reads the bash contract `$TMUX_FZF_DIR/scripts/.pane-render agents`; the\n\
          plugin's agent detection and state inference stay in bash."
@@ -1606,6 +2024,15 @@ fn main() -> io::Result<()> {
             return mru_cmd(std::env::args().skip(2).collect::<Vec<String>>())
         }
         Some("snapshot") => return print_snapshot(),
+        Some("agent-tasks") => return agent_tasks_cmd(),
+        Some("tasks") => return tasks_cmd(),
+        Some("revive") => return revive_cmd(),
+        Some("cycle") => {
+            return cycle_cmd(
+                std::env::args().nth(2).unwrap_or_default(),
+                std::env::args().nth(3).unwrap_or_default(),
+            )
+        }
         Some("quota") => {
             return quota_cmd(std::env::args().nth(2).map(|s| s == "--report").unwrap_or(false))
         }
@@ -2006,6 +2433,73 @@ mod tests {
         assert_eq!(text, "alpha\nbeta\nalpha\n");
         unsafe { std::env::remove_var("XDG_CACHE_HOME") };
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn omp_replay_semantics_match_the_awk() {
+        let transcript = concat!(
+            "{\"name\":\"todo\",\"arguments\":{\"op\":\"init\",\"items\":[\"a\",\"b\"]}}\n",
+            "{\"name\":\"todo\",\"arguments\":{\"op\":\"done\",\"items\":[\"a\"]}}\n",
+            "{\"name\":\"todo\",\"arguments\":{\"op\":\"append\",\"items\":[\"c\"]}}\n",
+        );
+        assert_eq!(
+            omp_replay(transcript),
+            vec![
+                ("done".to_string(), "a".to_string()),
+                ("todo".to_string(), "b".to_string()),
+                ("todo".to_string(), "c".to_string()),
+            ]
+        );
+        // a second init replaces the list; the known-text map survives but
+        // the states do not
+        let replaced = concat!(
+            "{\"name\":\"todo\",\"arguments\":{\"op\":\"init\",\"items\":[\"x\"]}}\n",
+            "{\"name\":\"todo\",\"arguments\":{\"op\":\"init\",\"items\":[\"y\"]}}\n",
+        );
+        assert_eq!(
+            omp_replay(replaced),
+            vec![("todo".to_string(), "y".to_string())]
+        );
+        // a done naming an unknown item marks nothing
+        let stray = concat!(
+            "{\"name\":\"todo\",\"arguments\":{\"op\":\"init\",\"items\":[\"x\"]}}\n",
+            "{\"name\":\"todo\",\"arguments\":{\"op\":\"done\",\"items\":[\"ghost\"]}}\n",
+        );
+        assert_eq!(
+            omp_replay(stray),
+            vec![("todo".to_string(), "x".to_string())]
+        );
+    }
+
+    #[test]
+    fn cycle_wraps_and_starts_from_the_ends() {
+        let ids = ["%0", "%3", "%5"];
+        assert_eq!(cycle_target(&ids, "next", "%3"), Some("%5"));
+        assert_eq!(cycle_target(&ids, "next", "%5"), Some("%0"));
+        assert_eq!(cycle_target(&ids, "prev", "%0"), Some("%5"));
+        assert_eq!(cycle_target(&ids, "next", "%1"), Some("%0"));
+        assert_eq!(cycle_target(&ids, "prev", "%1"), Some("%5"));
+        assert_eq!(cycle_target(&ids, "next", "%0"), Some("%3"));
+        assert_eq!(cycle_target(&ids, "prev", "%0"), Some("%5"));
+        assert_eq!(cycle_target(&[], "next", "%0"), None);
+    }
+
+    #[test]
+    fn ago_buckets_round_like_the_bash_formatting() {
+        assert_eq!(ago_str(5), "5s ago");
+        assert_eq!(ago_str(60), "1m ago");
+        assert_eq!(ago_str(3599), "59m ago");
+        assert_eq!(ago_str(3600), "1h ago");
+        assert_eq!(ago_str(86399), "23h ago");
+        assert_eq!(ago_str(86400), "1d ago");
+    }
+
+    #[test]
+    fn contract_tasks_left_trims_and_drops_empties() {
+        assert_eq!(
+            contract_tasks("doing\x1f watch\nbogus\n"),
+            vec![("doing".to_string(), "watch".to_string())]
+        );
     }
 
     #[test]

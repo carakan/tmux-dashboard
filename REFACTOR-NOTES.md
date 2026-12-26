@@ -553,6 +553,33 @@ XDG_CACHE_HOME is not `$HOME/.cache`, so fixtures must be written under
 `$XDG_CACHE_HOME`. Suite 21/21 twice; live smoke shows the dotfiles omp
 pane at ✔2/2 from its own transcript.
 
+## Eighteenth pass (the remaining computations move to rust, 2026-12-26)
+
+The last bash-only computations moved into the rust half as new
+subcommands; each keeps its former bash body as the `TMUX_FZF_NO_RUST=1`
+fallback, and parity checks in tasks.t.sh, revive.t.sh and agent-nav.t.sh
+pin the two halves line for line:
+
+- `agent-tasks`: discovery and the omp transcript replay. The agents
+  contract is read back from the binary's own snapshot blocks (self-exec
+  `snapshot`), so the inputs are exactly what `.pane-render` sees and there
+  is no second source of truth. The replay port keeps the awk's semantics
+  trap for trap: the known-text map survives an init, a done naming an
+  unknown item marks nothing.
+- `tasks`: the registry rows with their live state — liveness is list-panes
+  membership, the port is pane pid plus children through one ps pass and
+  lsof's LISTEN rows, the port being what follows the last colon of the
+  NAME column; the state string is `running :<port>`, space included.
+- `revive`: the row shaping and the age buckets. The parity check freezes
+  the ages an hour old first, because a live `s ago` column races the clock
+  between the two runs.
+- `cycle <direction> <pane>`: the wrap-around agent pick; agent-nav
+  delegates the choice and keeps the select-window/select-pane side effects.
+
+Unit tests now pin the replay semantics, the cycle wrap, the age buckets
+and the contract left-trim (11 total). Suite 21/21 twice; the live smoke
+still shows the dotfiles omp pane at ✔2/2 from its own transcript.
+
 ## Empirical facts (verified, do not re-derive)
 - Test fixtures never hardcode the user: the process case's ps stub and row
   assertion pinned `carakan`, but the same-user branch compares the column
