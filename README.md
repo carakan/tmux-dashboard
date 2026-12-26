@@ -6,7 +6,7 @@
 - Manage windows (switch, link, move, swap, rename, kill).
 - Manage panes (switch, break, join, swap, layout, kill, resize). Switch/join show a session ▸ window › pane tree with per-pane agent status.
 - Jump between agents without the prefix (M-k / M-j); filter the pane tree by agent state; sweep dead panes with one cleanup action.
-- Optional status-bar segment counting every agent by state (⣽ running, ✓ done, ○ idle, ❓ ask).
+- Optional status-bar segment counting every agent by state (⣽ running, ✓ done, ○ idle, 🔔 ask).
 - Plan quota (Claude and Codex usage limits), track background tasks, and revive recently-closed agents — all from the menu.
 - Opt-in agent hub: an agent-to-agent CLI, a live agent sidebar, session workspaces, spawn lineage, snapshot/restore and AI window naming (`scripts/agent-hub.sh`, nothing bound by default).
 - Search commands and append to command prompt.
@@ -196,7 +196,7 @@ The board also marks **the pane you came from** — the most recently used pane 
 
 The busy glyph **spins**: the frames of the braille spinner (`⣽⣾⣻⣟⣏⣷`) turn in the tree while the board is open, so a running agent is visibly running. The frames are cheap — a frame re-reads the cached list and moves the spinner on, without asking tmux anything — and fzf's own loading indicator borrows the same glyphs (fzf ≥ 0.76), so the tree and the spinner speak one language.
 
-The indicators are **re-skinable**: `TMUX_FZF_GLYPH_<STATE>` and `TMUX_FZF_COLOR_<STATE>` (`running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`) replace a state's glyph and color — an ANSI/256 code or `#RRGGBB` — and the tree, the flat lists, the legend and the status segment all follow the same table. Push them into the tmux global environment (`set-environment -g`) and every picker inherits them. The `ask` state **blinks**: its color alternates bold and dim on every animation frame, so an agent waiting on you keeps pulsing on the board without stealing focus. A pane whose working directory is a git work tree carries a `⎇branch` badge, with `±` when it has tracked changes — one cached `git status` per directory per refresh, and a directory that is not a repo is cached negative for the same interval, so the probe never runs per keystroke.
+The indicators are **re-skinable**: `TMUX_FZF_GLYPH_<STATE>` and `TMUX_FZF_COLOR_<STATE>` (`running`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`) replace a state's glyph and color — an ANSI/256 code or `#RRGGBB` — and the tree, the flat lists, the legend and the status segment all follow the same table. Push them into the tmux global environment (`set-environment -g`) and every picker inherits them. The `ask` state — an agent waiting on you for interaction or feedback — carries a bell (**🔔**, re-skinnable) that **pulses**: on the tree and on the board its color alternates bold and dim on every animation frame, and on the status bar a shared pulse counter flips the bell between bold and dim on every refresh, so it keeps pulsing everywhere without stealing focus. A pane whose working directory is a git work tree carries a `⎇branch` badge, with `±` when it has tracked changes — one cached `git status` per directory per refresh, and a directory that is not a repo is cached negative for the same interval, so the probe never runs per keystroke.
 
 States are inferred when the picker opens, from the pane itself — no daemon, no hooks. A pane counts as an agent pane when any process under it has an agent command (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp, pi) as its executable basename — or as the first argument's basename under an interpreter (`node`, `nodejs`, `bun`, `deno`, `python*`), so a wrapper install like `node /path/to/bin/claude` is still named claude. Launcher prefixes are skipped first (`env NAME=value`, `command`, `exec`, `nohup`), so `env DEBUG=1 node /path/to/bin/claude` registers too (approach ported from [tmux-agent-status](https://github.com/samleeney/tmux-agent-status)'s agent-processes.sh). For every agent pane the tree also lists its live subprocesses — breadth-first from the **agent process** (not the pane's shell), so the agent is never repeated as its own first child, one two-space indent step per level below it, with a state mark each (`▸` on-cpu, `·` sleeping, `⏸` stopped, `✝` zombie), capped at three plus a count line; picking a subprocess line jumps to its pane. Only live processes exist here: a finished subprocess vanishes from `ps`, and no daemon remembers it. The same agent name and state glyph appear in the flat lists (`kill`, `swap`, `break`, `resize`), so a pane whose wrapper is `node` still reads `claude ⣽`. If the [tmux-agent-status](https://github.com/samleeney/tmux-agent-status) plugin is installed, its hook-written cache (`~/.cache/tmux-agent-status`) is read instead for the panes it tracks — exact lifecycle states (including `ask` and parked panes) replace the heuristic, with no configuration on either side.
 
@@ -207,14 +207,14 @@ The precedence runs the other way round on purpose: what the pane shows right no
 | `⣽` yellow | coding agent running (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp): a spinner or `esc to interrupt` in its last output lines — or an exact `working` state from tmux-agent-status on a pane the capture does not see busy |
 | `✓` bold green | agent **done** — a finished turn that has not been looked at yet (the sidecar's exact `done` on a pane inference calls idle) |
 | `○` green | agent idle — no sign of a running turn right now (inferred) |
-| `❓` red | agent needs you — permission or question pending: a question on screen (`do you want`, `yes/no`, `[y/N]`, `allow this`, …) or an exact `ask` from tmux-agent-status while it is still fresh |
+| `🔔` red, pulsing | agent needs you — interaction or feedback wanted: a question on screen (`do you want`, `yes/no`, `[y/N]`, `allow this`, …) or an exact `ask` from tmux-agent-status while it is still fresh; the bell pulses bold/dim on every refresh |
 | `⏳` cyan | agent on a timed wait that has not expired yet (exact `wait`) |
 | `⏸` dim | agent parked by tmux-agent-status |
 | `✝` red | dead pane (from tmux's `pane_dead`) |
 | *(none)* | plain pane — no state is invented for it |
 | `` yellow | the pane you came from — the most recently used pane that is not the current one, or tmux's `{last}` pane when the MRU log is off or empty |
 
-Sessions show aggregate counts (`⣽ 1 ✓ 2 ○ 3 ❓ 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
+Sessions show aggregate counts (`⣽ 1 ✓ 2 ○ 3 🔔 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
 
 | variable | default | meaning |
 | --- | --- | --- |
@@ -257,7 +257,7 @@ scripts/mru.sh file [<ns>]   # print the log path
 
 ## Status-bar agent counter
 
-`scripts/.status` prints the per-state totals of every agent pane in the server as a colored segment — `⣽ 2 ✓ 1 ○ 3 ❓ 1`, only the states that are present — from the same snapshot the tree uses. Reference it from your status line and tmux refreshes it on its own cadence (`status-interval`):
+`scripts/.status` prints the per-state totals of every agent pane in the server as a colored segment — `⣽ 2 ✓ 1 ○ 3 🔔 1`, only the states that are present — from the same snapshot the tree uses. Reference it from your status line and tmux refreshes it on its own cadence (`status-interval`):
 
 ```tmux
 set -g status-right '#($TMUX_FZF_DIR/scripts/.status) %H:%M'

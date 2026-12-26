@@ -661,10 +661,29 @@ and the pane and status cases were re-pinned to the new precedence (a done
 sidecar on a busy pane loses to the spinner; the same sidecar on an idle pane
 still replaces inference, glyph and legend included).
 
+## Twenty-fourth pass (a bell for the agents that need you, 2026-12-26)
+
+The ask state now wears a bell (🔔) instead of a question mark and pulses on
+every surface that refreshes: the tree and the board alternate bold/dim per
+animation frame as before, and the status-bar segment flips between bold and
+dim through a shared pulse counter (`$XDG_CACHE_HOME/tmux-fzf/seg-spin`) that
+both halves bump on every render — whichever half wrote the bar last, the
+next refresh pulses. The counter is a file, not a daemon: one read, one
+increment, parity out.
+
+Two test-hygiene facts came out of shipping it: the rust migration case was
+running against the live server, whose state flips under the case itself (the
+pane running the case is busy), so it now installs the stub server up front;
+and cleanup.t.sh's fixture taught us to keep fixtures inside the case sandbox,
+never a shared path.
+
 ## Empirical facts (verified, do not re-derive)
 - The rust half's fetch() runs `{plugin_dir}/scripts/.pane-render agents`, so
   a wrong plugin_dir silently swaps the inference under the binary; probe with
   the env pinned, not assumed.
+- A case that tests against the live tmux server is flaky by construction:
+  the pane running the case is itself an agent pane and flips busy/idle
+  between the two halves of any parity check.
 - fzf exports FZF_QUERY (and FZF_ACTION, FZF_KEY, …) to every child
   process, which is what makes change:reload generators query-aware.
 - fzf 0.76: `--with-nth` transforms display AND matching; `--nth` restricts

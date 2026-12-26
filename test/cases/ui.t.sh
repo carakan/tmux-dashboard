@@ -30,8 +30,8 @@ mkdir -p "$TAS/panes"
 : > "$TAS/panes/dev_%0.agent"
 printf 'ask\n' > "$TAS/panes/dev_%0.status"
 rm -rf "$TMUX_FZF_PANE_CACHE"; mkdir -p "$TMUX_FZF_PANE_CACHE"   # fresh spin counter
-bold=$(printf '\033[1;31m❓')
-dim=$(printf '\033[2;31m❓')
+bold=$(printf '\033[1;31m🔔')
+dim=$(printf '\033[2;31m🔔')
 r1=$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
 if [[ "$r1" == *"$bold"* ]]; then
     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   ask state renders the bold glyph"

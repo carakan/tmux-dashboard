@@ -1117,7 +1117,7 @@ fn state_style(state: &str, tick: u64) -> (String, Style) {
         "ask" => {
             let lit = (tick / 4) % 2 == 0;
             (
-                "❓".into(),
+                "\u{1f514}".into(),
                 Style::default().fg(Color::Red)
                     .add_modifier(if lit { Modifier::BOLD } else { Modifier::DIM }),
             )
@@ -1135,6 +1135,23 @@ fn state_style(state: &str, tick: u64) -> (String, Style) {
 }
 
 // ---------------------------------------------------------------- clipboard
+
+/// The shared segment pulse counter: both halves bump it on every segment
+/// render, so the ask glyph alternates bold and dim at the status cadence
+/// no matter which half wrote the bar last.
+fn seg_spin_parity() -> u64 {
+    let path = cache_home().join("tmux-fzf").join("seg-spin");
+    let mut n: u64 = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    n += 1;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&path, format!("{n}\n"));
+    n % 2
+}
 
 /// The user's sink chain, reusing their own clipcopy when present so there is
 /// one source of truth for platform detection; else the documented fallbacks.
@@ -1323,15 +1340,19 @@ fn print_segment() -> io::Result<()> {
     const STATES: [&str; 7] = ["RUNNING", "DONE", "IDLE", "ASK", "WAIT", "PARKED", "DEAD"];
     const DFLTC: [&str; 7] = ["1;33", "1;32", "32", "1;31", "36", "2", "2;31"];
     // G_RUN empty means "the live spinner frame", which the segment pins to ⣽.
-    const DFLTG: [&str; 7] = ["\u{28fd}", "✓", "○", "❓", "⏳", "⏸", "✝"];
+    const DFLTG: [&str; 7] = ["\u{28fd}", "✓", "○", "\u{1f514}", "⏳", "⏸", "✝"];
     let mut out = String::new();
+    let pulse = seg_spin_parity();
     for (i, st) in STATES.iter().enumerate() {
         if n[i] == 0 {
             continue;
         }
         let glyph = env_glyph(st, DFLTG[i]);
         let glyph = if i == 0 && glyph.is_empty() { "\u{28fd}".to_string() } else { glyph };
-        out.push_str(&env_style(st, DFLTC[i]));
+        // the attention state pulses: bold on one pulse, dim on the next,
+        // so the bell on the status bar never sits there lit forever
+        let color = if i == 3 && pulse == 1 { "2;31" } else { DFLTC[i] };
+        out.push_str(&env_style(st, color));
         out.push_str(&glyph);
         out.push(' ');
         out.push_str(&n[i].to_string());
@@ -2539,7 +2560,7 @@ mod tests {
     fn ask_blink_alternates_on_the_four_tick_phase() {
         let lit = state_style("ask", 0);
         let dim = state_style("ask", 4);
-        assert_eq!(lit.0, "❓");
+        assert_eq!(lit.0, "\u{1f514}");
         assert_eq!(lit.1.fg, Some(ratatui::style::Color::Red));
         assert!(lit.1.add_modifier.contains(Modifier::BOLD));
         assert!(dim.1.add_modifier.contains(Modifier::DIM));

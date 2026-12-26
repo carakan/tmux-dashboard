@@ -183,8 +183,8 @@ printf 'ask\n' > "$TAS/panes/ops_%5.status"    # %5's capture has no spinner, so
 printf 'done\n' > "$TAS/panes/dev_%3.status"   # %3's capture shows a spinner - the spinner wins
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN5=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-5" | sed 1d)
-assert_contains "sidecar ask state rendered" "claude $(printf '\033[1;31m❓\033[0m')" "$STDIN5"
-assert_contains "ops session counts the ask" "$(printf '\033[1m▸ ops\033[0m \033[1;31m❓ 1\033[0m')" "$STDIN5"
+assert_contains "sidecar ask state rendered" "claude $(printf '\033[1;31m🔔\033[0m')" "$STDIN5"
+assert_contains "ops session counts the ask" "$(printf '\033[1m▸ ops\033[0m \033[1;31m🔔 1\033[0m')" "$STDIN5"
 line=$(printf '%s\n' "$STDIN5" | grep 'w3')
 assert_contains "spinner outranks a done sidecar on a busy pane" \
     "claude $(printf '\033[1;33m⣽\033[0m')" "$line"
@@ -282,7 +282,7 @@ printf '%s\n' "$STDIN12" | cut -d"$sep" -f1 | grep -qx "\[cancel\]" \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL cancel target carries styling"; }
 # …and only the states on screen: nothing waits, asks or is parked here, so
 # those glyphs must not appear in the header either
-grep -q '⏳\|❓\|⏸' <<< "$ARGV12" \
+grep -q '⏳\|🔔\|⏸' <<< "$ARGV12" \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL legend shows a state that is not on screen"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   legend shows only states on screen"; }
 

@@ -47,12 +47,23 @@ printf 'ask\n' > "$TAS/panes/ops_%5.status"
 touch -t "$old" "$TAS/panes/ops_%5.status"
 out4=$("$REPO_ROOT/scripts/.status")
 case "$out4" in
-    *'❓'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned the pane" ;;
+    *'🔔'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned the pane" ;;
     *'○'*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale ask falls back to inference" ;;
     *)     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL stale ask neither pinned nor fell back" ;;
 esac
 printf 'ask\n' > "$TAS/panes/ops_%5.status"
+# the bell pulses: two consecutive refreshes alternate bold and dim, so the
+# status bar never sits there lit forever; the count is the same in both
 out5=$("$REPO_ROOT/scripts/.status")
-assert_contains "a fresh ask still counts" "$(printf '\033[1;31m❓ 1\033[0m')" "$out5"
+out6=$("$REPO_ROOT/scripts/.status")
+assert_contains "a fresh ask still counts" "🔔 1" "$out5$out6"
+bold=; dim=
+case "$out5$out6" in *$'\033[1;31m🔔'*) bold=1 ;; esac
+case "$out5$out6" in *$'\033[2;31m🔔'*) dim=1 ;; esac
+if [ -n "$bold" ] && [ -n "$dim" ]; then
+    TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the bell pulses bold and dim"
+else
+    TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the bell does not pulse"
+fi
 
 finish "status.t.sh"

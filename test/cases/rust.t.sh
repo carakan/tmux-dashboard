@@ -18,6 +18,12 @@ if [ ! -x "$bin" ]; then
     exit 0
 fi
 
+# the live server's own state flips under the case (the pane running the case
+# is busy), so every check here runs against the stub server: one fixed pane
+# set, one fixed capture, no retry luck needed
+stub_tmux
+export STUB_TMUX_LOG="$SANDBOX/tmux.log"
+
 # The state inference can flip between two live calls, so the pair asserts
 # retry until both sides observe the same snapshot before comparing.
 assert_pair() { # assert_pair <name> <cmd-a> <cmd-b>

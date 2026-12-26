@@ -255,7 +255,7 @@ resolve_styles() {
     G_RUN="${TMUX_FZF_GLYPH_RUNNING:-}"
     G_DONE="${TMUX_FZF_GLYPH_DONE:-✓}"
     G_IDLE="${TMUX_FZF_GLYPH_IDLE:-○}"
-    G_ASK="${TMUX_FZF_GLYPH_ASK:-❓}"
+    G_ASK="${TMUX_FZF_GLYPH_ASK:-🔔}"
     G_WAIT="${TMUX_FZF_GLYPH_WAIT:-⏳}"
     G_PARKED="${TMUX_FZF_GLYPH_PARKED:-⏸}"
     G_DEAD="${TMUX_FZF_GLYPH_DEAD:-✝}"
@@ -877,12 +877,22 @@ render_legend() {
 # colored "⣽ 2 ✓ 1 ○ 3 ❓ 1", only the states that are present, in a fixed
 # order. Read-only: the same snapshot the tree uses, no picker involved.
 render_status() {
-    printf '%s\n' "$pane_statuses" | awk -v sep="$sep" '
+    # The status bar pulses the attention glyph: a counter in the user cache
+    # flips parity on every refresh, so the bell alternates bold and dim at
+    # the status-interval cadence instead of sitting there lit forever.
+    local spin_f="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/seg-spin" n=0
+    mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf" 2>/dev/null
+    if [[ -f "$spin_f" ]]; then read -r n < "$spin_f" 2>/dev/null; fi
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    n=$(( n + 1 ))
+    printf '%s\n' "$n" > "$spin_f" 2>/dev/null
+    printf '%s\n' "$pane_statuses" | awk -v sep="$sep" -v blink=$(( n % 2 )) '
         BEGIN {
             ESC = sprintf("%c", 27); rst = ESC "[0m"
             run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; idle_c = ENVIRON["C_IDLE"]
             ask_c = ENVIRON["C_ASK"]; wait_c = ENVIRON["C_WAIT"]; parked_c = ENVIRON["C_PARKED"]
             dead_c = ENVIRON["C_DEAD"]
+            ask_d = ESC "[2;31m"
         }
         {
             p = index($0, sep)
@@ -901,7 +911,7 @@ render_status() {
             if (cr) out = out run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : "⣽") " " cr rst " "
             if (ck) out = out done_c ENVIRON["G_DONE"] " " ck rst " "
             if (ci) out = out idle_c ENVIRON["G_IDLE"] " " ci rst " "
-            if (ca) out = out ask_c ENVIRON["G_ASK"] " " ca rst " "
+            if (ca) out = out (blink ? ask_d : ask_c) ENVIRON["G_ASK"] " " ca rst " "
             if (cw) out = out wait_c ENVIRON["G_WAIT"] " " cw rst " "
             if (cp) out = out parked_c ENVIRON["G_PARKED"] " " cp rst " "
             if (cd) out = out dead_c ENVIRON["G_DEAD"] " " cd rst " "
