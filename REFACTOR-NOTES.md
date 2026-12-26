@@ -384,7 +384,19 @@ stay in bash; the binary renders, animates locally at 10 fps (4-tick blink on
 loop as fallback; `agent-hub.t.sh` only asserts the `new-window` shape, so the
 suite is unaffected (19/19 after the wiring).
 
-Numbers: warm-registry release build ≈ 9 s, binary ≈ 965 KB; a cold registry
+Clipboard follow-up in the same pass: `y` yanks the selected agent's captured
+pane content and `c` opens a tmux-buffer history (`Enter` copies a buffer);
+both land in the `tmfzf-yank` tmux buffer and, when reachable, the system
+clipboard through the user's `clipcopy` chain. Empirical: on this box the
+tmux server env carries no DISPLAY/WAYLAND_DISPLAY and tmux does not forward
+pane-originated OSC 52, so xclip-based copies from pane processes cannot land
+— the board probes DISPLAY/WAYLAND_DISPLAY first and reports "tmux buffer
+only" plus the retrieve command instead of claiming a copy. Note also that
+xclip forks to the background and exits 0 even when its child cannot open
+the display, so exit status alone cannot detect that; the env probe is the
+honest check.
+
+Numbers: warm-registry release build ≈ 9 s, binary ≈ 991 KB; a cold registry
 build was not measured on this box. Still open, deliberately: per-platform
 release binaries, a Rust quota parser, and any fzf-picker replacement.
 
