@@ -531,13 +531,18 @@ compute_snapshot() {
                     status_file="$tas_dir/panes/${_psess}_${pid}.status"
                     status=""
                     [[ -f "$status_file" ]] && status=$(< "$status_file")
-                    if [[ -n "$status" ]] && status_fresh "$status_file"; then
+                    if [[ -n "$status" ]]; then
+                        sf=stale
+                        status_fresh "$status_file" && sf=fresh
                         case "$status" in
                             working) state=running ;;
                             ask) state=ask ;;
                             wait) state=wait ;;
                             done) state=done ;;
                         esac
+                        [[ -n "${TMUX_FZF_DBG_STATE:-}" ]] \
+                            && printf 'DBG %s status=%s fresh=%s state=%s\n' \
+                                 "$pid" "$status" "$sf" "$state" >&2
                     fi
                 fi
                 if [[ -z "$state" ]]; then

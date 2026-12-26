@@ -199,6 +199,7 @@ else
     m=$(stat -c %Y "$TAS/panes/ops_%5.status" 2>/dev/null); r=stale
     if [[ "$m" =~ ^[0-9]+$ ]] && (( $(date +%s) - m <= ${TMUX_FZF_STATUS_TTL:-900} )); then r=fresh; fi
     echo "         probe statc=[$mc] inline-fresh=$r m=[$m] status=[$(cat "$TAS/panes/ops_%5.status")] segment=[$(HOME="$SANDBOX" "$PWD/scripts/.status" 2>&1 | cat -v | tr -d '\n')]"
+    echo "         dbg: $(HOME="$SANDBOX" TMUX_FZF_DBG_STATE=1 "$PWD/scripts/.pane-render" agents 2>&1 >/dev/null | tr '\n' '|')"
 fi
 if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
     || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
