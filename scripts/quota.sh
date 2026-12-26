@@ -11,6 +11,10 @@
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/.envs
 source "$CURRENT_DIR/.envs"
+# The Rust quota parser (rust/tmfzf-board) replaces the awk shape-sniffer when
+# it has been built; the awk path stays as the fallback for unbuilt installs.
+rbin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+[ -x "$rbin" ] || rbin=""
 
 # date(1) differs: GNU takes -d "@epoch" and full RFC 3339; BSD takes -r
 # epoch and -j -f. Detect once, then format a reset time as local HH:MM;
@@ -71,7 +75,10 @@ claude_lines() {
     # limits[] when present lists every window the account has, model ones
     # included; otherwise the fixed five_hour / seven_day / seven_day_opus
     # fields. TSV out, reset times formatted here (awk has no portable date).
-    printf '%s' "$body" | awk -v psuffix="$psuffix" '
+    if [ -n "$rbin" ]; then
+        printf '%s' "$body" | "$rbin" parse-claude
+    else
+        printf '%s' "$body" | awk -v psuffix="$psuffix" '
         BEGIN { body = "" }
         { body = body $0 }
         function jstr(s, k,   m) {
@@ -114,7 +121,8 @@ claude_lines() {
                     if (u != "") printf "%s\t%s\t%s\n", kv[2], u, r
                 }
             }
-        }' | while IFS=$'\t' read -r label pct res; do
+        }'
+    fi | while IFS=$'\t' read -r label pct res; do
         printf 'claude%s %s %s%%%s\n' "$psuffix" "$label" "$pct" "$(fmt_reset "$res")"
     done
 }
@@ -143,7 +151,10 @@ codex_lines() {
         rm -f "$tmp"
         return 0
     fi
-    grep '"id"[ ]*:[ ]*3' "$tmp" | awk '
+    if [ -n "$rbin" ]; then
+        grep '"id"[ ]*:[ ]*3' "$tmp" | "$rbin" parse-codex
+    else
+        grep '"id"[ ]*:[ ]*3' "$tmp" | awk '
         function jnum(s, k,   m) {
             if (match(s, "\"" k "\"[ ]*:[ ]*-?[0-9.]+")) {
                 m = substr(s, RSTART, RLENGTH); sub(/^[^:]*:[ ]*/, "", m)
@@ -173,7 +184,8 @@ codex_lines() {
                 else if (wm != "") label = int(wm / 60) "h"
                 printf "%s\t%s\t%s\t%s\n", label, up, ra, plan
             }
-        }' | while IFS=$'\t' read -r label pct reset plan; do
+        }'
+    fi | while IFS=$'\t' read -r label pct reset plan; do
         psuffix=""
         [ -n "$plan" ] && psuffix=" — $plan"
         printf 'codex%s %s %s%%%s\n' "$psuffix" "$label" "$pct" "$(fmt_reset "$reset")"

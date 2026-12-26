@@ -16,7 +16,7 @@
 //
 // `agent-hub.sh sidebar open` launches the board when this binary has been
 // built, and falls back to the bash watch loop otherwise.
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -248,6 +248,257 @@ fn buffer_text(name: &str) -> String {
         .unwrap_or_default()
 }
 
+// ------------------------------------------------------------- status segment
+//
+// Port of `.pane-render render_status` + `resolve_styles`: the colored
+// per-state totals of the status segment, byte-identical to the awk original
+// (same order, same re-skinable table, same trailing-space trim, no trailing
+// newline). The agent states come from the bash contract, so the two halves
+// still cannot disagree.
+fn env_style(state: &str, dflt: &str) -> String {
+    let key = format!("TMUX_FZF_COLOR_{state}");
+    let v = std::env::var(key).unwrap_or_default();
+    let v = if v.is_empty() { dflt } else { &v };
+    if let Some(hex) = v.strip_prefix('#') {
+        let b = hex.as_bytes();
+        if hex.len() == 6 && b.iter().all(|c| c.is_ascii_hexdigit()) {
+            let r = u32::from_str_radix(&hex[0..2], 16).unwrap_or(0);
+            let g = u32::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+            let bl = u32::from_str_radix(&hex[4..6], 16).unwrap_or(0);
+            return format!("\u{1b}[38;2;{r};{g};{bl}m");
+        }
+    }
+    format!("\u{1b}[{v}m")
+}
+
+fn env_glyph(state: &str, dflt: &str) -> String {
+    let v = std::env::var(format!("TMUX_FZF_GLYPH_{state}")).unwrap_or_default();
+    if v.is_empty() {
+        dflt.to_string()
+    } else {
+        v
+    }
+}
+
+fn print_segment() -> io::Result<()> {
+    let agents = fetch().unwrap_or_default();
+    let mut n: [usize; 7] = [0; 7];
+    for a in &agents {
+        match a.state.as_str() {
+            "running" => n[0] += 1,
+            "done" => n[1] += 1,
+            "idle" => n[2] += 1,
+            "ask" => n[3] += 1,
+            "wait" => n[4] += 1,
+            "parked" => n[5] += 1,
+            "dead" => n[6] += 1,
+            _ => {}
+        }
+    }
+    const STATES: [&str; 7] = ["RUNNING", "DONE", "IDLE", "ASK", "WAIT", "PARKED", "DEAD"];
+    const DFLTC: [&str; 7] = ["1;33", "1;32", "32", "1;31", "36", "2", "2;31"];
+    // G_RUN empty means "the live spinner frame", which the segment pins to ⣽.
+    const DFLTG: [&str; 7] = ["\u{28fd}", "✓", "○", "❓", "⏳", "⏸", "✝"];
+    let mut out = String::new();
+    for (i, st) in STATES.iter().enumerate() {
+        if n[i] == 0 {
+            continue;
+        }
+        let glyph = env_glyph(st, DFLTG[i]);
+        let glyph = if i == 0 && glyph.is_empty() { "\u{28fd}".to_string() } else { glyph };
+        out.push_str(&env_style(st, DFLTC[i]));
+        out.push_str(&glyph);
+        out.push(' ');
+        out.push_str(&n[i].to_string());
+        out.push_str("\u{1b}[0m ");
+    }
+    out.truncate(out.trim_end().len());
+    print!("{out}");
+    Ok(())
+}
+
+// ------------------------------------------------------------- quota parsers
+//
+// Ports of the awk shape-sniffers in scripts/quota.sh: fragile JSON sniffing
+// in one language instead of two. Both read their raw JSON on stdin and print
+// the same TSV the awk printed, so the bash orchestration (curl timeouts,
+// codex app-server spawn, fmt_reset) is untouched.
+
+fn s_ws(c: char) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+fn skip_ws(s: &str, mut i: usize) -> usize {
+    while i < s.len() {
+        match s[i..].chars().next() {
+            Some(c) if c.is_ascii_whitespace() => i += c.len_utf8(),
+            _ => break,
+        }
+    }
+    i
+}
+
+/// Naive `"key"`-anchored scanners mirroring the awk jstr/jnum: awk matched
+/// `"key"[ ]*:[ ]*"value"` / `-?[0-9.]+` with no escape handling either.
+fn json_str(s: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let at = s.find(&pat)? + pat.len();
+    let mut i = skip_ws(s, at);
+    if s.len() <= i || !s[i..].starts_with(':') {
+        return None;
+    }
+    i = skip_ws(s, i + 1);
+    if s.len() <= i || !s[i..].starts_with('"') {
+        return None;
+    }
+    let rest = &s[i + 1..];
+    let end = rest.find('"').unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+fn json_num(s: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let at = s.find(&pat)? + pat.len();
+    let mut i = skip_ws(s, at);
+    if s.len() <= i || !s[i..].starts_with(':') {
+        return None;
+    }
+    i = skip_ws(s, i + 1);
+    let neg = s.len() > i && s[i..].starts_with('-');
+    if neg {
+        i += 1;
+    }
+    let start = i;
+    while i < s.len() && s[i..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.') {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    Some(s[start..i].to_string())
+}
+
+fn json_obj(s: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let at = s.find(&pat)? + pat.len();
+    let mut i = skip_ws(s, at);
+    if s.len() <= i || !s[i..].starts_with(':') {
+        return None;
+    }
+    i = skip_ws(s, i + 1);
+    if s.len() <= i || !s[i..].starts_with('{') {
+        return None;
+    }
+    let end = s[i..].find('}')? + i;
+    Some(s[i..end + 1].to_string())
+}
+
+fn json_arr(s: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let at = s.find(&pat)? + pat.len();
+    let mut i = skip_ws(s, at);
+    if s.len() <= i || !s[i..].starts_with(':') {
+        return None;
+    }
+    i = skip_ws(s, i + 1);
+    if s.len() <= i || !s[i..].starts_with('[') {
+        return None;
+    }
+    let end = s[i..].find(']')? + i;
+    Some(s[i + 1..end].to_string())
+}
+
+/// Split a limits[] body into object chunks on `},{` with optional spaces,
+/// mirroring the awk `split(arr, chunks, /\},[ ]*\{/)`.
+fn split_chunks(arr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = arr.trim().to_string();
+    loop {
+        let mut cut = None;
+        let bytes: Vec<char> = rest.chars().collect();
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            // awk splits on /\},[ ]*\{/ over a newline-free body (it joins
+            // lines); on raw stdin the separator may carry newlines, so skip
+            // any whitespace after the comma.
+            if bytes[i] == '}' && i + 1 < bytes.len() && bytes[i + 1] == ',' {
+                let mut j = i + 2;
+                while j < bytes.len() && s_ws(bytes[j]) {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == '{' {
+                    cut = Some((i, j));
+                    break;
+                }
+            }
+            i += 1;
+        }
+        match cut {
+            None => {
+                out.push(rest);
+                break;
+            }
+            Some((a, b)) => {
+                out.push(bytes[..=a].iter().collect());
+                rest = bytes[b..].iter().collect::<String>();
+                rest = rest.trim_start().to_string();
+            }
+        }
+    }
+    out
+}
+
+fn parse_claude() -> io::Result<()> {
+    let mut body = String::new();
+    io::stdin().read_to_string(&mut body)?;
+    if let Some(arr) = json_arr(&body, "limits") {
+        for c in split_chunks(&arr) {
+            let Some(pct) = json_num(&c, "percent") else { continue };
+            let res = json_str(&c, "resets_at").unwrap_or_default();
+            let mut label = json_str(&c, "kind").unwrap_or_default();
+            let mdl = json_str(&c, "display_name").unwrap_or_default();
+            if !mdl.is_empty() {
+                label.push_str(" · ");
+                label.push_str(&mdl);
+            }
+            println!("{label}\t{pct}\t{res}");
+        }
+        return Ok(());
+    }
+    for (key, lab) in [("five_hour", "5h"), ("seven_day", "week"), ("seven_day_opus", "week-opus")] {
+        if let Some(v) = json_obj(&body, key) {
+            if let Some(u) = json_num(&v, "utilization") {
+                let r = json_str(&v, "resets_at").unwrap_or_default();
+                println!("{lab}\t{u}\t{r}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_codex() -> io::Result<()> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let plan = json_str(&line, "planType").unwrap_or_default();
+    for slot in ["primary", "secondary"] {
+        let Some(v) = json_obj(&line, slot) else { continue };
+        let Some(up) = json_num(&v, "usedPercent") else { continue };
+        let ra = json_num(&v, "resetsAt").unwrap_or_default();
+        let wm = json_num(&v, "windowDurationMins");
+        let label = match wm.as_deref() {
+            Some("300") => "5h".to_string(),
+            Some("10080") => "week".to_string(),
+            Some(w) => match w.parse::<f64>() {
+                Ok(m) => format!("{}h", (m / 60.0) as i64),
+                Err(_) => "?".to_string(),
+            },
+            None => "?".to_string(),
+        };
+        println!("{label}\t{up}\t{ra}\t{plan}");
+    }
+    Ok(())
+}
+
 fn print_status() -> io::Result<()> {
     let agents = fetch().unwrap_or_default();
     let c = counts(&agents);
@@ -269,6 +520,8 @@ fn usage() {
          \x20       y     yank the selected agent's pane content (clipboard + tmux buffer)\n\
          \x20       c     tmux-buffer history; Enter copies a buffer, c/q back\n\
          status  one-shot state summary in plain text\n\
+         \x20       segment  colored status-segment line (status-bar contract)\n\
+         \x20       parse-claude / parse-codex  quota JSON on stdin -> TSV lines\n\
          \n\
          reads the bash contract `$TMUX_FZF_DIR/scripts/.pane-render agents`; the\n\
          plugin's agent detection and state inference stay in bash."
@@ -283,6 +536,9 @@ enum Mode {
 fn main() -> io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("status") => return print_status(),
+        Some("segment") => return print_segment(),
+        Some("parse-claude") => return parse_claude(),
+        Some("parse-codex") => return parse_codex(),
         Some("--help") | Some("-h") | Some("help") => {
             usage();
             return Ok(());

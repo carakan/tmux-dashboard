@@ -398,7 +398,28 @@ honest check.
 
 Numbers: warm-registry release build ≈ 9 s, binary ≈ 991 KB; a cold registry
 build was not measured on this box. Still open, deliberately: per-platform
-release binaries, a Rust quota parser, and any fzf-picker replacement.
+release binaries and any fzf-picker replacement. (The quota parser moved to
+Rust in the eleventh pass below.)
+
+## Eleventh pass (status segment + quota parsers migrated to Rust, 2026-12-25)
+
+Continuing the bash→rust migration: the two fragile one-shot computations
+moved into `tmfzf-board` as `segment` (the colored status-segment line, port
+of `render_status` + `resolve_styles`: same order, same re-skinable table,
+same trailing-space trim, no trailing newline) and `parse-claude` /
+`parse-codex` (the awk shape-sniffers: jstr/jnum equivalents, `limits[]`
+chunk split on `},\s*{`, fixed five_hour/seven_day fields, codex
+primary/secondary slots with windowDurationMins→label mapping).
+
+Delegation points keep the awk path as fallback: `scripts/.status` execs the
+binary when present, `quota.sh` pipes bodies to it when present. The bash
+orchestration that is platform-awkward stays in bash: curl timeouts, the
+codex app-server spawn with its kill loop, and `fmt_reset`'s date(1) GNU/BSD
+split.
+
+Verified byte-identical against the awk originals: the live segment, claude
+fixed-field and `limits[]` fixtures, and a codex rateLimits line. Suite
+19/19 exercises the Rust paths (the tests run against the built binary).
 
 ## Empirical facts (verified, do not re-derive)
 
@@ -451,6 +472,11 @@ release binaries, a Rust quota parser, and any fzf-picker replacement.
   `$HOME/.cache`; a case inheriting the live HOME reads live sidecar rows and
   a pane's state (and therefore its subprocess listing) changes under
   unrelated assertions. `test/lib.sh` exports `HOME="$SANDBOX/home"`.
+- **awk's line-joining hides newlines from shape-sniffers**: quota.sh's awk
+  builds `body` by concatenating `$0`, so its `[ ]*` separators never see
+  newlines; a Rust parser reading the same JSON on stdin does, and a splitter
+  that skips only spaces/tabs mis-chunks multi-line `limits[]`. Skip any
+  whitespace after the comma.
 - **AgentsTmux indicator vocabulary** (for re-reference): running = braille
   spinner, background = orbiting dot, waiting/attention = blinking `●`/`◌` on
   a 4-tick phase, idle = `○`, error = `◉`, unknown = `·`; colors via
