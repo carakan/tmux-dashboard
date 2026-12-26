@@ -15,6 +15,43 @@ if [[ ! -z "$TMUX_FZF_MENU" ]]; then
     items_origin+=$'\nmenu'
 fi
 items_origin+=$'\n[cancel]'
+# Quicksilver lines: the feature, a unit separator, then a dim one-line
+# description of the sub-options the entry opens. The description rides on
+# the line, so the query matches it too — typing "detach" expands the
+# session entry — while the bright part stays the feature name and the
+# preview peeks the description before the jump.
+menu_sep=$'\x1f'
+menu_desc() {
+    case "$1" in
+        session) echo 'switch, new, rename, detach, kill' ;;
+        window) echo 'switch, link, move, swap, rename, kill' ;;
+        pane) echo 'switch, break, join, swap, layout, kill, resize, cleanup' ;;
+        process) echo 'display, terminate, kill, interrupt, continue, stop, quit, hangup' ;;
+        command) echo 'run any tmux command by name' ;;
+        keybinding) echo 'look up and execute a key binding' ;;
+        clipboard) echo 'search clipboard history, paste or copy' ;;
+        quota) echo 'claude and codex usage limits' ;;
+        tasks) echo 'agent task lists and the command registry' ;;
+        revive) echo 'revive recently closed agent panes' ;;
+        copy-mode) echo 'copy-mode commands for the current selection' ;;
+        menu) echo 'your own commands from TMUX_FZF_MENU' ;;
+        *) echo '' ;;
+    esac
+}
+menu_ql=""
+while IFS= read -r menu_item; do
+    [ -n "$menu_item" ] || continue
+    menu_d="$(menu_desc "$menu_item")"
+    if [ -n "$menu_d" ]; then
+        menu_ql+="$menu_item$menu_sep$(printf '\033')[2m$menu_d$(printf '\033')[0m"$'\n'
+    else
+        menu_ql+="$menu_item"$'\n'
+    fi
+done <<< "$items_origin"
+items_origin="$menu_ql"
+# The peek: the dim description without its color codes, so the preview
+# shows what the entry opens instead of a colored copy of it.
+menu_peek="sed -e \"s/^[^$menu_sep]*$menu_sep//\" -e \"s/$(printf '\033')\\[[0-9;]*m//g\""
 # Menu header: the plan-quota line when a provider actually reports limits —
 # the AgentsTmux usage panel, compacted to one line. Providers that are not
 # logged in or not installed say so in the report; the header drops those
@@ -52,7 +89,10 @@ esac
 fzf_args=()
 [ -n "$hdr" ] && fzf_args+=(--header="$hdr")
 [ -n "$foot" ] && fzf_args+=(--footer="$foot")
+fzf_args+=(--ansi --preview="$menu_peek")
 item=$(echo "${items_origin}" | fzf "${fzf_args[@]}")
+# The feature is the first field; the dim description is display-only.
+item="${item%%$menu_sep*}"
 if [[ "$item" == "[cancel]" || -z "$item" ]]; then
     # A cancellation is an outcome like any other: the footer counts it, and
     # the status line says so instead of closing in silence.

@@ -603,7 +603,24 @@ the stub silently doubled every pane row. And a stub `set-option` loop whose
 recording branch forgets `shift` spins forever on the value argument, which
 reads as a hung case, not a stuck loop.
 
+## Twentieth pass (quicksilver menus, 2026-12-26)
+
+The main menu and the user menu now search like a quicksilver: each line
+carries a unit separator and a dim ANSI subtitle — the sub-options an entry
+opens in main.sh, the paired command in menu.sh — so the query matches the
+subtitle too ("detach" expands session, "nano" expands open readme) while
+the bright part stays the feature or choice, and `--preview` peeks the
+subtitle or command before the jump. fzf matches the whole line by default
+and `--with-nth` would have restricted matching to the displayed field, so
+the subtitle rides on the line and is stripped back off on accept
+(`%%sep*` for the feature, code-point removal for the command). Verified
+against real fzf 0.76: `--filter detach` and `--filter codex` return the
+expected lines.
+
 ## Empirical facts (verified, do not re-derive)
+- fzf 0.76: `--with-nth` transforms display AND matching; `--nth` restricts
+  fields of the transformed line. To show one field but search two, keep
+  both fields on the raw line and hide one with dim ANSI instead.
 - The ps builtin shadows PATH in every bash child on this machine: a bare
   `ps` inside a script never sees a stub `ps` on PATH. The bash halves must
   call `command ps`; the rust binary's `Command::new("ps")` already does.

@@ -93,6 +93,12 @@ When you select `bar`, tmux will execute `ls ~`.
 
 When you select `sh`, tmux will execute `sh ~/test.sh`.
 
+The menu is a **quicksilver**: every choice is listed with the command it runs
+as a dim subtitle, so typing `nano` expands `open readme` even though the word
+never appears in the choice — the query searches choices and commands alike,
+and every match stays on screen, expanded and sorted by score. The preview
+panel peeks the exact command before you jump, so nothing runs unseen.
+
 **Note:**
 
 - `foo` and `echo 'hello'` are separated by `\n` in `TMUX_FZF_MENU`, and you need to add another `\n` after `echo 'hello'`.
@@ -368,6 +374,14 @@ You can also use this variable to disable unwanted features. For example, to dis
 ```tmux
 TMUX_FZF_ORDER="session|window|pane|command|keybinding"
 ```
+
+The menu itself is a **quicksilver**: each feature is listed with a dim
+subtitle naming the sub-options it opens (`session` shows
+`switch, new, rename, detach, kill`), and the query searches features and
+subtitles alike — typing `detach` expands the session entry even though
+`detach` is not a feature name. Every match stays on screen, expanded and
+sorted by score, and the preview peeks what the entry opens before the jump;
+the feature name stays the bright part, so the pick is always unambiguous.
 
 The bottom of the menu is a **usage footer**: fzf's footer strip names the
 three most-used entries — by pick count, most recent first on ties — like
