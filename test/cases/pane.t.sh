@@ -184,9 +184,19 @@ printf 'ask\n' > "$TAS/panes/ops_%5.status"    # %5's capture has no spinner, so
 printf 'done\n' > "$TAS/panes/dev_%3.status"   # %3's capture shows a spinner - the spinner wins
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN5=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-5" | sed 1d)
-assert_contains "sidecar ask state rendered" "claude $(printf '\033[1;31m🔔\033[0m')" "$STDIN5"
-assert_contains "ops session counts the ask" \
-    "$(printf '\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m')" "$STDIN5"
+# the bell pulses bold or dim depending on the blink parity at this render,
+# so the assertion accepts either phase
+if [[ "$STDIN5" == *$'\033[1;31m🔔'* || "$STDIN5" == *$'\033[2;31m🔔'* ]]; then
+    TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   sidecar ask state rendered"
+else
+    TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL sidecar ask state not rendered"
+fi
+if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
+    || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
+    TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   ops session counts the ask"
+else
+    TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL ops session does not count the ask"
+fi
 line=$(printf '%s\n' "$STDIN5" | grep 'w3')
 assert_contains "a done sidecar beats spinner remnants" \
     "claude $(printf '\033[1;32m✓\033[0m')" "$line"

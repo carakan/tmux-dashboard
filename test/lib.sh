@@ -51,7 +51,7 @@ assert_contains() { # assert_contains <name> <needle> <haystack>
     case "$3" in
         *"$2"*) TESTS_PASS=$((TESTS_PASS + 1)); echo "  ok   $1" ;;
         *) TESTS_FAIL=$((TESTS_FAIL + 1)); echo "  FAIL $1 (missing: $(printf '%q' "$2"))"
-           echo "         haystack: $(printf '%q' "$3" | head -c 500)" ;;
+           echo "         haystack: $(printf '%q' "$3" | head -c 4000)" ;;
     esac
 }
 
