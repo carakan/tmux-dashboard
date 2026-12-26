@@ -435,6 +435,25 @@ New case `test/cases/menumain.t.sh` (7 checks: footer content and ordering
 with recency tie-break, untouched list, pick logged + dispatched, cancel
 logged + announced, silent footer on a fresh install). Suite 20/20.
 
+## Thirteenth pass (graphical board + rust migration tests, 2026-12-25)
+
+The board gained a bottom strip: plan-quota gauges (threshold-colored, 30 s
+refresh cadence, capped at four windows) beside sparklines of the running and
+asking counts over a 60-sample ring at the refresh cadence. `fetch_quota`
+parses `quota.sh --report` with a 3 s cap; the strip degrades to a plain
+"no provider reports limits" line when no provider answers.
+
+Migration tests: five unit tests in the crate (json scanners, object/arr
+extraction, chunk splitting against the awk separator, env-style overrides
+incl. malformed hex, blink phase) and `test/cases/rust.t.sh` (eight checks:
+segment parity default and re-skinned, NO_RUST fallback parity, quota report
+parity on both response shapes, status counts pinned to one snapshot, and
+the crate's unit tests as a gated check). Suite 21/21.
+
+New knobs: `TMUX_FZF_AGENTS_SNAPSHOT` (read a captured agents snapshot
+instead of a live one — pins counts in tests) and `TMUX_FZF_NO_RUST=1`
+(force the awk path everywhere the binary would be used).
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
@@ -486,6 +505,16 @@ logged + announced, silent footer on a fresh install). Suite 20/20.
   `$HOME/.cache`; a case inheriting the live HOME reads live sidecar rows and
   a pane's state (and therefore its subprocess listing) changes under
   unrelated assertions. `test/lib.sh` exports `HOME="$SANDBOX/home"`.
+- **cargo -q ends its output with a blank line**: `| tail -1` grabs the
+  blank, not the test result; grep for `test result:` instead.
+- **The state inference flips between live calls**: two consecutive
+  `.pane-render agents` runs can disagree about a pane's state, so any test
+  comparing two live observations of it must retry until they agree or pin
+  both sides to one captured snapshot.
+- **ratatui 0.30 delegates widgets to ratatui-widgets**: `Sparkline` has no
+  `::new`; use `Sparkline::default().data(iter).max(n)` with items that are
+  `Into<SparklineBar>` (`&u64` qualifies), and `Color::DarkRed` does not
+  exist — dim it instead.
 - **Per-case tmux stubs override lib.sh's**: a case that replaces the stub
   must special-case `#{pane_in_mode}`, or `main.sh` keeps `copy-mode` in the
   menu and the first stub pick becomes `copy-mode` instead of the first

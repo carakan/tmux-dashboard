@@ -15,6 +15,9 @@ source "$CURRENT_DIR/.envs"
 # it has been built; the awk path stays as the fallback for unbuilt installs.
 rbin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
 [ -x "$rbin" ] || rbin=""
+# TMUX_FZF_NO_RUST=1 forces the awk path even when the binary is built —
+# the escape hatch the migration tests use to pin the fallback.
+[ "${TMUX_FZF_NO_RUST:-}" = "1" ] && rbin=""
 
 # date(1) differs: GNU takes -d "@epoch" and full RFC 3339; BSD takes -r
 # epoch and -j -f. Detect once, then format a reset time as local HH:MM;

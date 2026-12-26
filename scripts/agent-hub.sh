@@ -170,6 +170,7 @@ cmd_sidebar() {
             # The Rust board (rust/tmfzf-board) replaces the bash watch loop
             # once it has been built; without it the loop stays the fallback.
             local rbin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+            [ "${TMUX_FZF_NO_RUST:-}" = "1" ] && rbin=""
             if [ -x "$rbin" ]; then
                 wid=$(tmux new-window -d -P -F '#{window_id}' -n agents \
                     "TMUX_FZF_DIR='$CURRENT_DIR/..' '$rbin'") || hub_die 'sidebar: window failed'

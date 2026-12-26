@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Margin};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Sparkline};
 use ratatui::Terminal;
 
 const SPIN: [&str; 8] = ["\u{28fd}", "\u{28fe}", "\u{28fb}", "\u{28df}", "\u{28cf}", "\u{28e7}", "\u{28e6}", "\u{28e4}"];
@@ -49,10 +49,22 @@ struct Buf {
 
 /// Read the bash contract; `None` when the producer could not run at all.
 fn fetch() -> Option<Vec<Agent>> {
+    // TMUX_FZF_AGENTS_SNAPSHOT reads a captured snapshot instead of asking the
+    // plugin for a live one — the migration tests pin counts to one snapshot
+    // while the state inference can still flip between calls.
+    if let Ok(path) = std::env::var("TMUX_FZF_AGENTS_SNAPSHOT") {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            return parse_agents(&text);
+        }
+    }
     let dir = plugin_dir();
     let out = Command::new(format!("{dir}/scripts/.pane-render")).arg("agents").output().ok()?;
+    parse_agents(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_agents(text: &str) -> Option<Vec<Agent>> {
     let mut v = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in text.lines() {
         let f: Vec<&str> = line.split('\x1f').collect();
         if f.len() < 5 {
             continue;
@@ -267,6 +279,9 @@ fn env_style(state: &str, dflt: &str) -> String {
             let bl = u32::from_str_radix(&hex[4..6], 16).unwrap_or(0);
             return format!("\u{1b}[38;2;{r};{g};{bl}m");
         }
+        // a malformed hex is not a color code: the awk falls back to the
+        // built-in default, and so do we
+        return format!("\u{1b}[{dflt}m");
     }
     format!("\u{1b}[{v}m")
 }
@@ -368,11 +383,12 @@ fn json_num(s: &str, key: &str) -> Option<String> {
     if neg {
         i += 1;
     }
-    let start = i;
+    // the minus is part of the number: awk's jnum matches `-?[0-9.]+` whole
+    let start = if neg { i - 1 } else { i };
     while i < s.len() && s[i..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.') {
         i += 1;
     }
-    if i == start {
+    if start == i - usize::from(neg) {
         return None;
     }
     Some(s[start..i].to_string())
@@ -499,6 +515,57 @@ fn parse_codex() -> io::Result<()> {
     Ok(())
 }
 
+/// The quota report as (window label, percent) pairs, for the gauges. The
+/// report lines are `provider — suffix label N% resets HH:MM`; the chart
+/// category keeps the provider suffix stripped so the bars stay readable.
+fn fetch_quota() -> Vec<(String, u64)> {
+    let dir = plugin_dir();
+    let out = match Command::new(format!("{dir}/scripts/quota.sh"))
+        .arg("--report")
+        .env("TMUX_FZF_QUOTA_TIMEOUT", "3")
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => return Vec::new(),
+    };
+    let mut v = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Some(pct_at) = line.find('%') else { continue };
+        let mut ds = pct_at;
+        while ds > 0 {
+            let c = line.as_bytes()[ds - 1];
+            if c.is_ascii_digit() || c == b'.' {
+                ds -= 1;
+            } else {
+                break;
+            }
+        }
+        let Ok(pct) = line[ds..pct_at].parse::<u64>() else {
+            continue;
+        };
+        let mut label = line[..ds].trim().to_string();
+        if let Some(i) = label.find(" — ") {
+            label = label[i + 3..].to_string();
+        }
+        v.push((label, pct));
+        if v.len() == 4 {
+            break;
+        }
+    }
+    v
+}
+
+fn pct_style(pct: u64) -> Style {
+    let color = if pct >= 80 {
+        Color::Red
+    } else if pct >= 50 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    Style::default().fg(color)
+}
+
 fn print_status() -> io::Result<()> {
     let agents = fetch().unwrap_or_default();
     let c = counts(&agents);
@@ -560,6 +627,15 @@ fn main() -> io::Result<()> {
     let mut hsel = ListState::default();
     hsel.select(Some(0));
     let mut flash: Option<(String, Instant)> = None;
+    // Graphical panels: quota gauges refreshed on their own slow cadence, and
+    // a 60-sample ring of the running/asking counts for the sparklines.
+    let mut quota_cache: Option<(Instant, Vec<(String, u64)>)> =
+        Some((Instant::now(), fetch_quota()));
+    let mut hist_run: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
+    let mut hist_ask: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
+    let c0 = counts(&agents);
+    hist_run.push_back(c0[0] as u64);
+    hist_ask.push_back(c0[1] as u64);
 
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -664,6 +740,22 @@ fn main() -> io::Result<()> {
                 if let Some(fresh) = fetch() {
                     agents = fresh;
                 }
+                let c = counts(&agents);
+                hist_run.push_back(c[0] as u64);
+                hist_ask.push_back(c[1] as u64);
+                while hist_run.len() > 60 {
+                    hist_run.pop_front();
+                }
+                while hist_ask.len() > 60 {
+                    hist_ask.pop_front();
+                }
+                match &quota_cache {
+                    None => quota_cache = Some((Instant::now(), fetch_quota())),
+                    Some((at, _)) if at.elapsed() >= Duration::from_secs(30) => {
+                        quota_cache = Some((Instant::now(), fetch_quota()));
+                    }
+                    _ => {}
+                }
                 last = Instant::now();
             }
         }
@@ -676,7 +768,7 @@ fn main() -> io::Result<()> {
         term.draw(|f| {
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(3), Constraint::Min(1)])
+                .constraints([Constraint::Length(3), Constraint::Min(1), Constraint::Length(9)])
                 .split(f.area());
             let c = counts(&agents);
             let hints = match mode {
@@ -763,10 +855,137 @@ fn main() -> io::Result<()> {
                 )
                 .highlight_symbol("▸ ");
             f.render_stateful_widget(list, chunks[1], state);
+
+            // Bottom strip: quota gauges on the left, load sparklines right.
+            let border = Style::default().fg(Color::DarkGray);
+            let bottom = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(55), Constraint::Min(24)])
+                .split(chunks[2]);
+
+            f.render_widget(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(border)
+                    .title(" plan quota "),
+                bottom[0],
+            );
+            match quota_cache.as_ref().map(|(_, q)| q) {
+                Some(q) if !q.is_empty() => {
+                    let areas = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints(vec![Constraint::Length(1); q.len()])
+                        .split(bottom[0].inner(Margin::default()));
+                    for (i, (label, pct)) in q.iter().enumerate() {
+                        let gauge = Gauge::default()
+                            .block(
+                                Block::default()
+                                    .title(format!(" {label} {pct}% "))
+                                    .title_style(pct_style(*pct)),
+                            )
+                            .gauge_style(pct_style(*pct))
+                            .ratio((*pct as f64).clamp(0.0, 100.0) / 100.0);
+                        f.render_widget(gauge, areas[i]);
+                    }
+                }
+                _ => {
+                    f.render_widget(
+                        Paragraph::new("no provider reports limits")
+                            .style(Style::default().fg(Color::DarkGray)),
+                        bottom[0].inner(Margin::default()),
+                    );
+                }
+            }
+
+            let right = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .split(bottom[1]);
+            let spark = |frame: &mut ratatui::Frame, area: ratatui::layout::Rect, title: &str, data: &[u64]| {
+                frame.render_widget(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(border)
+                        .title(title),
+                    area,
+                );
+                frame.render_widget(Sparkline::default().data(data.iter()).max(4), area.inner(Margin::default()));
+            };
+            spark(f, right[0], " running ", hist_run.make_contiguous());
+            spark(f, right[1], " asking ", hist_ask.make_contiguous());
         })?;
     }
 
     crossterm::execute!(term.backend_mut(), crossterm::terminal::LeaveAlternateScreen)?;
     crossterm::terminal::disable_raw_mode()?;
     Ok(())
+}
+// Unit tests for the migrated shape-sniffing and styling logic: the same
+// fixtures quota.t.sh and status.t.sh feed the awk path, checked against the
+// Rust functions directly so a regression fails here before it fails in a
+// suite run.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Modifier;
+
+    #[test]
+    fn json_scanners_find_values_and_misses() {
+        let s = r#"{"kind":"session","percent":3,"resets_at":null,"n":-1.5}"#;
+        assert_eq!(json_str(s, "kind").as_deref(), Some("session"));
+        assert_eq!(json_num(s, "percent").as_deref(), Some("3"));
+        assert_eq!(json_num(s, "n").as_deref(), Some("-1.5"));
+        assert_eq!(json_str(s, "resets_at"), None);
+        assert_eq!(json_str(s, "missing"), None);
+        assert_eq!(json_num(s, "missing"), None);
+    }
+
+    #[test]
+    fn json_obj_and_arr_extract_bodies() {
+        let s = r#"{"five_hour":{"utilization":42,"resets_at":"x"},"limits":[{"a":1},{"b":2}]}"#;
+        assert_eq!(
+            json_obj(s, "five_hour").as_deref(),
+            Some(r#"{"utilization":42,"resets_at":"x"}"#)
+        );
+        assert_eq!(
+            json_arr(s, "limits").as_deref(),
+            Some(r#"{"a":1},{"b":2}"#)
+        );
+        assert!(json_obj(s, "absent").is_none());
+    }
+
+    #[test]
+    fn chunk_split_matches_the_awk_separator() {
+        let a = r#"{"kind":"session","percent":3},
+           {"kind":"weekly","percent":20.5,"resets_at":null}"#;
+        let c = split_chunks(a);
+        assert_eq!(c.len(), 2);
+        assert_eq!(json_str(&c[0], "kind").as_deref(), Some("session"));
+        assert_eq!(json_num(&c[1], "percent").as_deref(), Some("20.5"));
+        assert_eq!(json_str(&c[1], "resets_at"), None);
+    }
+
+    #[test]
+    fn env_style_prefers_override_and_parses_hex() {
+        unsafe { std::env::set_var("TMUX_FZF_COLOR_IDLE", "#ff5500") };
+        assert_eq!(env_style("IDLE", "32"), "\u{1b}[38;2;255;85;0m");
+        unsafe { std::env::set_var("TMUX_FZF_COLOR_IDLE", "35") };
+        assert_eq!(env_style("IDLE", "32"), "\u{1b}[35m");
+        // a malformed hex falls back to the built-in default, like the awk
+        unsafe { std::env::set_var("TMUX_FZF_COLOR_IDLE", "#zzz") };
+        assert_eq!(env_style("IDLE", "32"), "\u{1b}[32m");
+        unsafe { std::env::remove_var("TMUX_FZF_COLOR_IDLE") };
+        assert_eq!(env_style("IDLE", "32"), "\u{1b}[32m");
+    }
+
+    #[test]
+    fn ask_blink_alternates_on_the_four_tick_phase() {
+        let lit = state_style("ask", 0);
+        let dim = state_style("ask", 4);
+        assert_eq!(lit.0, "❓");
+        assert_eq!(lit.1.fg, Some(ratatui::style::Color::Red));
+        assert!(lit.1.add_modifier.contains(Modifier::BOLD));
+        assert!(dim.1.add_modifier.contains(Modifier::DIM));
+        assert!(!dim.1.add_modifier.contains(Modifier::BOLD));
+    }
 }

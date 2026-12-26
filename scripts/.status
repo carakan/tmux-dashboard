@@ -13,6 +13,7 @@ CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The Rust status segment (rust/tmfzf-board) replaces the awk renderer when it
 # has been built; the awk path stays as the fallback for unbuilt installs.
 rbin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+[ "${TMUX_FZF_NO_RUST:-}" = "1" ] && rbin=""
 if [ -x "$rbin" ]; then
     exec "$rbin" segment
 fi
