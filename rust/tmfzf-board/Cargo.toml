@@ -1,0 +1,13 @@
+[package]
+name = "tmfzf-board"
+version = "0.1.0"
+edition = "2024"
+description = "Optional Rust/ratatui live agent board for tmux-fzf"
+
+[dependencies]
+crossterm = "0.29.0"
+ratatui = "0.30.2"
+
+# Standalone workspace: the plugin itself is bash, so the crate must not be
+# absorbed by a parent workspace if the repo ever gains one.
+[workspace]

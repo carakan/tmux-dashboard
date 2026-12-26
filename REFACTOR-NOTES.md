@@ -367,6 +367,27 @@ where a runtime env knob can never expand; and cases inherited the live
 pane's state under unrelated assertions — `test/lib.sh` now exports a
 sandbox `HOME`.
 
+## Tenth pass (rust/tmfzf-board bootstrap, 2026-12-25)
+
+Bootstrapped the optional Rust half after the AgentsTmux feasibility review:
+`rust/tmfzf-board` (ratatui 0.30.2, crossterm 0.29, edition 2024, standalone
+`[workspace]` so no parent workspace can absorb it) with three modes — the
+live board TUI (default), `status` (one-shot plain summary), `--help`. It
+consumes the bash contract `.pane-render agents` (`id target path kind state`,
+\x1f-separated) verbatim: detection, sidecar resolution and state inference
+stay in bash; the binary renders, animates locally at 10 fps (4-tick blink on
+`ask`) and refreshes the snapshot every 2 s. `Enter` runs
+`tmux switch-client -t <target>`.
+
+`agent-hub.sh sidebar open` now launches the built binary when
+`rust/tmfzf-board/target/release/tmfzf-board` exists and keeps the bash watch
+loop as fallback; `agent-hub.t.sh` only asserts the `new-window` shape, so the
+suite is unaffected (19/19 after the wiring).
+
+Numbers: warm-registry release build ≈ 9 s, binary ≈ 965 KB; a cold registry
+build was not measured on this box. Still open, deliberately: per-platform
+release binaries, a Rust quota parser, and any fzf-picker replacement.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown

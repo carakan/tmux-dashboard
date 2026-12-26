@@ -487,10 +487,12 @@ bind-key C-a run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-hub.sh list'
 | `spawn <kind> [path]` | start an agent in a new window and record the lineage |
 | `focus` / `close` | focus the agent picker / close the current agent pane |
 | `graph [pane]` | the spawn tree — which agent started which |
-| `sidebar open` / `close` | a persistent window named `agents` that redraws the live agent list every 2 s |
+| `sidebar open` / `close` | a persistent window named `agents` that redraws the live agent list every 2 s — the Rust board (`rust/tmfzf-board`) when built, the bash loop otherwise |
 | `workspace list\|create\|switch\|move\|destroy` | group sessions into workspaces and switch between them (membership is the tmux session option `@tmux_fzf_ws`) |
 | `snapshot` / `restore` | save the whole server (sessions, windows, pane counts, layouts) and rebuild it; recorded agents are then offered for relaunch (`claude --continue`, `codex resume`, or the recorded command) |
 | `name [pane]` | rename the window after the agent in it — an AI suggestion via `claude -p` when available, otherwise the directory name |
+
+**Optional Rust board.** `rust/tmfzf-board` is a small ratatui binary that renders the same agent data as a live board: animated spinner and blinking attention indicators, a selection cursor, `Enter` switches the client to the agent under the cursor. It reads the bash contract (`scripts/.pane-render agents`), so agent detection and state inference stay in bash and the two halves cannot disagree. Build it with `cargo build --release` inside `rust/tmfzf-board`; `agent-hub.sh sidebar open` then uses it, and falls back to the bash watch loop when the binary is not there. `tmfzf-board status` prints a one-shot summary for scripts. The fzf pickers are untouched — the board is an extra always-on view, not a replacement.
 
 Agents can drive it too — a one-liner for your agent instructions:
 

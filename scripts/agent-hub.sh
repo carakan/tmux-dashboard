@@ -167,8 +167,16 @@ cmd_sidebar() {
         open)
             [ -f "$sidebar_file" ] && cmd_sidebar_close
             local wid
-            wid=$(tmux new-window -d -P -F '#{window_id}' -n agents \
-                "$CURRENT_DIR/agent-hub.sh sidebar-watch") || hub_die 'sidebar: window failed'
+            # The Rust board (rust/tmfzf-board) replaces the bash watch loop
+            # once it has been built; without it the loop stays the fallback.
+            local rbin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+            if [ -x "$rbin" ]; then
+                wid=$(tmux new-window -d -P -F '#{window_id}' -n agents \
+                    "TMUX_FZF_DIR='$CURRENT_DIR/..' '$rbin'") || hub_die 'sidebar: window failed'
+            else
+                wid=$(tmux new-window -d -P -F '#{window_id}' -n agents \
+                    "$CURRENT_DIR/agent-hub.sh sidebar-watch") || hub_die 'sidebar: window failed'
+            fi
             printf '%s\n' "$wid" >"$sidebar_file"
             ;;
         close)
