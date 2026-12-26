@@ -191,6 +191,7 @@ if [[ "$STDIN5" == *$'\033[1;31m🔔'* || "$STDIN5" == *$'\033[2;31m🔔'* ]]; t
 else
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL sidecar ask state not rendered"
     echo "         tree: $(printf '%q' "$STDIN5" | head -c 3000)"
+    echo "         tas now=$(date +%s) files: $(ls -l --time-style=+%s "$TAS/panes" 2>/dev/null | awk '{print $6, $7}' | tr '\n' ' ')"
 fi
 if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
     || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
