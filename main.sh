@@ -38,20 +38,35 @@ menu_desc() {
         *) echo '' ;;
     esac
 }
+# The sub-options an entry opens, space separated: picking one from the
+# expanded list dispatches the script with the action already chosen, so
+# the hop through the sub-picker disappears.
+menu_subs() {
+    case "$1" in
+        session) echo 'switch new rename detach kill' ;;
+        window) echo 'switch link move swap rename kill' ;;
+        pane) echo 'switch break join swap layout kill resize cleanup' ;;
+        process) echo 'display terminate kill interrupt continue stop quit hangup' ;;
+        *) echo '' ;;
+    esac
+}
+menu_esc=$(printf '\033')
 menu_ql=""
 while IFS= read -r menu_item; do
     [ -n "$menu_item" ] || continue
     menu_d="$(menu_desc "$menu_item")"
     if [ -n "$menu_d" ]; then
-        menu_ql+="$menu_item$menu_sep$(printf '\033')[2m$menu_d$(printf '\033')[0m"$'\n'
+        menu_ql+="$menu_item$menu_sep$menu_esc[2m$menu_d$menu_esc[0m"$'\n'
     else
         menu_ql+="$menu_item"$'\n'
     fi
+    # the sub-options expand under their entry as dim child lines: the
+    # query matches them like anything else, and one pick runs the action
+    for menu_sub in $(menu_subs "$menu_item"); do
+        menu_ql+="$menu_esc[2m$menu_item › $menu_sub$menu_esc[0m"$'\n'
+    done
 done <<< "$items_origin"
 items_origin="$menu_ql"
-# The peek: the dim description without its color codes, so the preview
-# shows what the entry opens instead of a colored copy of it.
-menu_peek="sed -e \"s/^[^$menu_sep]*$menu_sep//\" -e \"s/$(printf '\033')\\[[0-9;]*m//g\""
 # Menu header: the plan-quota line when a provider actually reports limits —
 # the AgentsTmux usage panel, compacted to one line. Providers that are not
 # logged in or not installed say so in the report; the header drops those
@@ -89,20 +104,30 @@ esac
 fzf_args=()
 [ -n "$hdr" ] && fzf_args+=(--header="$hdr")
 [ -n "$foot" ] && fzf_args+=(--footer="$foot")
-fzf_args+=(--ansi --preview="$menu_peek")
+fzf_args+=(--ansi)
 item=$(echo "${items_origin}" | fzf "${fzf_args[@]}")
-# The feature is the first field; the dim description is display-only.
-item="${item%%$menu_sep*}"
-if [[ "$item" == "[cancel]" || -z "$item" ]]; then
+# Strip the dim codes, then split the pick: an expanded child line reads
+# "feature › sub" and dispatches the script with the action already
+# chosen; a feature line is "feature" plus its dim description.
+item="${item//$menu_esc[2m/}"
+item="${item//$menu_esc[0m/}"
+if [[ "$item" == *' › '* ]]; then
+    menu_feature="${item%% › *}"
+    menu_action="${item#* › }"
+else
+    menu_feature="${item%%$menu_sep*}"
+    menu_action=""
+fi
+if [[ "$menu_feature" == "[cancel]" || -z "$menu_feature" ]]; then
     # A cancellation is an outcome like any other: the footer counts it, and
     # the status line says so instead of closing in silence.
     "$mru" record menu cancel
     tmux display-message $TMUX_FZF_CLIENT_ARG 'tmux-fzf: menu cancelled' 2>/dev/null
     exit
 fi
-"$mru" record menu "$item"
+"$mru" record menu "$menu_feature"
 "$mru" prune menu >/dev/null 2>&1 || true
 # Hand the client geometry on to the sub-picker: scripts/.envs keys the whole
 # compact layout off these two, so a picker launched without them would fall
 # back to the desktop popup on a phone — the menu above is only the first hop.
-tmux run-shell -b "TMUX_FZF_CLIENT='$TMUX_FZF_CLIENT' TMUX_FZF_CLIENT_WIDTH='$TMUX_FZF_CLIENT_WIDTH' TMUX_FZF_CLIENT_HEIGHT='$TMUX_FZF_CLIENT_HEIGHT' $CURRENT_DIR/scripts/${item}.sh"
+tmux run-shell -b "TMUX_FZF_CLIENT='$TMUX_FZF_CLIENT' TMUX_FZF_CLIENT_WIDTH='$TMUX_FZF_CLIENT_WIDTH' TMUX_FZF_CLIENT_HEIGHT='$TMUX_FZF_CLIENT_HEIGHT' $CURRENT_DIR/scripts/${menu_feature}.sh${menu_action:+ $menu_action}"

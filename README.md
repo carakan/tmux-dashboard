@@ -96,8 +96,8 @@ When you select `sh`, tmux will execute `sh ~/test.sh`.
 The menu is a **quicksilver**: every choice is listed with the command it runs
 as a dim subtitle, so typing `nano` expands `open readme` even though the word
 never appears in the choice — the query searches choices and commands alike,
-and every match stays on screen, expanded and sorted by score. The preview
-panel peeks the exact command before you jump, so nothing runs unseen.
+and every match stays on screen, expanded and sorted by score. There is no
+preview panel: the dim subtitle already shows exactly what will run.
 
 **Note:**
 
@@ -379,9 +379,12 @@ The menu itself is a **quicksilver**: each feature is listed with a dim
 subtitle naming the sub-options it opens (`session` shows
 `switch, new, rename, detach, kill`), and the query searches features and
 subtitles alike — typing `detach` expands the session entry even though
-`detach` is not a feature name. Every match stays on screen, expanded and
-sorted by score, and the preview peeks what the entry opens before the jump;
-the feature name stays the bright part, so the pick is always unambiguous.
+`detach` is not a feature name. The sub-options also expand under their
+entry as dim child lines (`session › detach`), so one pick dispatches that
+action directly instead of hopping through the sub-picker; every match stays
+on screen, expanded and sorted by score, the feature name stays the bright
+part, and there is no preview panel — the subtitle and the expanded children
+carry everything.
 
 The bottom of the menu is a **usage footer**: fzf's footer strip names the
 three most-used entries — by pick count, most recent first on ties — like

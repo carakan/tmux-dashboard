@@ -18,10 +18,7 @@ front_end_list=$(echo -e "$tmux_fzf_menu_origin" | awk -v sep="$menu_sep" -v esc
     NR % 2 == 1 { if (NR > 1 && !has) print buf; buf = $0; has = 0; next }
     { printf "%s%s%s[2m%s%s[0m\n", buf, sep, esc, $0, esc; has = 1 }
     END { if (!has && buf != "") print buf }')
-# The peek: the paired command without its color codes.
-menu_peek="sed -e \"s/^[^$menu_sep]*$menu_sep//\" -e \"s/$(printf '\033')\\[[0-9;]*m//g\""
-
-target=$(printf "%s\n[cancel]" "$front_end_list" | fzf --ansi --preview="$menu_peek")
+target=$(printf "%s\n[cancel]" "$front_end_list" | fzf --ansi)
 
 [[ "$target" == "[cancel]" || -z "$target" ]] && exit
 # The command is the field after the separator, in dim color: strip the

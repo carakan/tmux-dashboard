@@ -30,10 +30,10 @@ stub_fzf_pick "$SANDBOX/fzf-dump" 1
 STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump" | sed 1d)
 assert_eq "fzf sees choices with dim commands" "$exp" "$STDIN"
 case "$(cat "$SANDBOX/fzf-dump")" in
-    *--preview*--ansi* | *--ansi*--preview*) ok=1 ;;
-    *) ok= ;;
+    *--preview=*) bad=1 ;;
+    *) bad= ;;
 esac
-assert_eq "menu peeks before the jump" "1" "$ok"
+assert_eq "menu carries no preview panel" "" "$bad"
 
 # 2. the pick runs exactly the paired command, through tmux -c
 assert_eq "pick runs its paired command" "-c ls -la" "$(head -1 "$STUB_TMUX_LOG")"

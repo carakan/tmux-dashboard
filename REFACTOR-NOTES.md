@@ -617,6 +617,20 @@ the subtitle rides on the line and is stripped back off on accept
 against real fzf 0.76: `--filter detach` and `--filter codex` return the
 expected lines.
 
+## Twenty-first pass (expanded sub-items, preview panel dropped, 2026-12-26)
+
+The quicksilver menus lost their preview panel and gained expanded children:
+every feature entry now lists its sub-options as dim child lines
+(`session › detach`), so one pick dispatches `scripts/<feature>.sh <action>`
+directly and the hop through the sub-picker disappears. The accept path
+strips the dim codes, splits on ` › ` for child lines, and falls back to the
+unit separator for feature lines; the MRU log keeps recording the feature.
+The preview panel was removed from both menus on request — the dim subtitle
+and the expanded children already carry what the preview would have shown.
+A case asserting "no preview" must match `--preview=`, not `--preview`:
+`FZF_DEFAULT_OPTS` from scripts/.envs carries `--preview-window`, which a
+loose glob swallows.
+
 ## Empirical facts (verified, do not re-derive)
 - fzf 0.76: `--with-nth` transforms display AND matching; `--nth` restricts
   fields of the transformed line. To show one field but search two, keep

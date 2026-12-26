@@ -34,10 +34,11 @@ esac
 assert_eq "the list itself is untouched" "1" "$ok"
 assert_contains "entries carry dim descriptions" "switch, new, rename, detach, kill" "$STDIN"
 case "$(cat "$SANDBOX/fzf-dump")" in
-    *--preview*) ok=1 ;;
-    *) ok= ;;
+    *--preview=*) bad=1 ;;
+    *) bad= ;;
 esac
-assert_eq "menu peeks before the jump" "1" "$ok"
+assert_eq "menu carries no preview panel" "" "$bad"
+assert_contains "entries expand their sub-items" "session › detach" "$STDIN"
 
 # 1b. the description is part of the line, so a query matching it expands
 # the entry — "detach" is only a sub-option, never a feature name
@@ -47,6 +48,15 @@ export STUB_FZF_PICK_GREP='detach'
 unset STUB_FZF_PICK_GREP
 assert_contains "a description match dispatches its feature" \
     "scripts/session.sh" "$(cat "$STUB_TMUX_LOG")"
+
+# 1c. an expanded child line runs its action directly: one pick, no hop
+# through the sub-picker
+: > "$STUB_TMUX_LOG"
+export STUB_FZF_PICK_GREP='session › detach'
+"$REPO_ROOT/main.sh" >/dev/null 2>&1
+unset STUB_FZF_PICK_GREP
+assert_contains "expanded sub-item dispatches its action" \
+    "scripts/session.sh detach" "$(cat "$STUB_TMUX_LOG")"
 
 # 2. picking an entry records it and dispatches its picker
 : > "$STUB_TMUX_LOG"
