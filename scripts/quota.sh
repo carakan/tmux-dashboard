@@ -196,8 +196,16 @@ codex_lines() {
     rm -f "$tmp"
 }
 
-out="$(claude_lines)"
-out="$out"$'\n'"$(codex_lines)"
+# The whole orchestration — credentials probe, curl with its timeout, the
+# codex app-server spawn with its bounded wait, the reset formatting — lives
+# in the binary when it is built; the awk/curl/kill-loop path below stays as
+# the fallback for unbuilt installs and for TMUX_FZF_NO_RUST=1.
+if [ -n "$rbin" ]; then
+    out="$("$rbin" quota 2>/dev/null)" || out=""
+else
+    out="$(claude_lines)"
+    out="$out"$'\n'"$(codex_lines)"
+fi
 out=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d')
 # --report prints the lines and exits: the menu header reads the same report
 # without a pager (main.sh), and the caller gets the empty case to filter.

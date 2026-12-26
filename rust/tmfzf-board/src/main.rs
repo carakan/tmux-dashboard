@@ -594,10 +594,10 @@ fn print_snapshot() -> io::Result<()> {
             if let Some(first) = gout.lines().next() {
                 if let Some(stripped) = first.strip_prefix("## ") {
                     gbr = stripped.to_string();
-                    // the longest suffix matching *... — i.e. the whole
-                    // string when it ends in literal dots, like the bash
-                    if gbr.ends_with("...") {
-                        gbr.clear();
+                    // the branch stops at the first "...": the tracking and
+                    // ahead/behind suffix is not part of the badge
+                    if let Some(p) = gbr.find("...") {
+                        gbr.truncate(p);
                     }
                 }
             }
@@ -765,6 +765,256 @@ fn print_preview(target: &str) -> io::Result<()> {
     let mut out = String::new();
     for line in captured.lines() {
         out.push_str(&wrap_line(line, width));
+    }
+    print!("{out}");
+    Ok(())
+}
+
+// Quota orchestration: credentials check, the curl call with its timeout,
+// the codex app-server spawn with its bounded wait, and the reset-time
+// formatting. The JSON shapes stay with parse-claude/parse-codex so the awk
+// fallback and the binary cannot disagree about what a limit window is; only
+// the plumbing moves here.
+fn quota_fmt_reset(ts: &str) -> String {
+    // date(1) differs between GNU and BSD and the plugin has to match the
+    // host's local time, so the reset formatting stays on date(1) — the
+    // GNU/BSD probe happens once per run, exactly like the bash half.
+    if ts.is_empty() {
+        return String::new();
+    }
+    let gnu = std::process::Command::new("date")
+        .args(["-d", "@0", "+%s"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let out = if gnu {
+        if ts.chars().all(|c| c.is_ascii_digit()) {
+            std::process::Command::new("date")
+                .args(["-d", &format!("@{ts}"), "+%H:%M"])
+                .output()
+        } else {
+            // GNU date understands the RFC 3339 offset itself; stripping it
+            // here would read the instant as local time, four hours off
+            std::process::Command::new("date")
+                .args(["-d", ts, "+%H:%M"])
+                .output()
+        }
+    } else if ts.chars().all(|c| c.is_ascii_digit()) {
+        std::process::Command::new("date").args(["-r", ts, "+%H:%M"]).output()
+    } else {
+        let cut: String = ts.chars().take_while(|c| *c != '+' && *c != '.').collect();
+        std::process::Command::new("date")
+            .args(["-j", "-f", "%Y-%m-%dT%H:%M:%S", &cut, "+%H:%M"])
+            .output()
+    };
+    match out {
+        Ok(o) if o.status.success() => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() {
+                String::new()
+            } else {
+                format!(" resets {s}")
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn quota_lines(timeout: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    // --- claude: the OAuth usage endpoint with Claude Code's token ---
+    let config_dir = std::env::var("CLAUDE_CONFIG_DIR")
+        .unwrap_or_else(|_| {
+            std::env::var("HOME")
+                .map(|h| format!("{h}/.claude"))
+                .unwrap_or_else(|_| ".claude".into())
+        });
+    let creds = format!("{config_dir}/.credentials.json");
+    let creds_text = std::fs::read_to_string(&creds).unwrap_or_default();
+    if creds_text.is_empty() && !std::path::Path::new(&creds).exists() {
+        lines.push(format!("claude — not logged in (no {creds})"));
+    } else {
+        let token = json_str(&creds_text, "accessToken").unwrap_or_default();
+        let plan = json_str(&creds_text, "subscriptionType").unwrap_or_default();
+        if token.is_empty() {
+            lines.push(format!("claude — login unreadable in {creds}"));
+        } else {
+            let psuffix = if plan.is_empty() {
+                String::new()
+            } else {
+                format!(" — {plan}")
+            };
+            let resp = std::process::Command::new("curl")
+                .args([
+                    "-s",
+                    "-m",
+                    timeout,
+                    "-w",
+                    "\n%{http_code}",
+                    "-H",
+                    &format!("authorization: Bearer {token}"),
+                    "-H",
+                    "anthropic-beta: oauth-2025-04-20",
+                    "-H",
+                    "user-agent: claude-code/2.1.202",
+                    "-H",
+                    "accept: application/json",
+                    "https://api.anthropic.com/api/oauth/usage",
+                ])
+                .output();
+            match resp {
+                Ok(o) => {
+                    // command substitution strips trailing newlines on the
+                    // bash side; the status code is the last line, not the
+                    // empty string after one
+                    let text = String::from_utf8_lossy(&o.stdout)
+                        .trim_end_matches('\n')
+                        .to_string();
+                    let mut it = text.rsplit_once('\n');
+                    let code = match it.take() {
+                        Some((_, c)) => c.trim().to_string(),
+                        None => String::new(),
+                    };
+                    let body = match it {
+                        Some((b, _)) => b.to_string(),
+                        None => text,
+                    };
+                    match code.as_str() {
+                        c if c.len() == 3 && c.starts_with('2') => {
+                            for row in parse_claude_rows(&body) {
+                                let f: Vec<&str> = row.split('\t').collect();
+                                let (label, pct, res) = (f[0], f[1], f[2]);
+                                lines.push(format!(
+                                    "claude{psuffix} {label} {pct}%{}",
+                                    quota_fmt_reset(res)
+                                ));
+                            }
+                        }
+                        "401" => lines
+                            .push("claude — login expired (open Claude Code to renew)".into()),
+                        "" => lines.push("claude — no response (network?)".into()),
+                        c => lines.push(format!("claude — unexpected HTTP {c}")),
+                    }
+                }
+                Err(_) => lines.push("claude — no response (network?)".into()),
+            }
+        }
+    }
+    // --- codex: its own app-server, JSON-RPC over stdio ---
+    let codex = std::process::Command::new("sh").arg("-c").arg("command -v codex").output();
+    if !codex.map(|o| o.status.success()).unwrap_or(false) {
+        lines.push("codex — not installed".into());
+        return lines;
+    }
+    let mut child = match std::process::Command::new("codex")
+        .args(["-s", "read-only", "-a", "never", "app-server"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            lines.push("codex — not installed".into());
+            return lines;
+        }
+    };
+    {
+        use std::io::Write;
+        let mut sink = child.stdin.take();
+        let reqs = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"tmux-fzf\",\"version\":\"1.0\"}}}\n\
+                    {\"id\":2,\"method\":\"account/read\",\"params\":{}}\n\
+                    {\"id\":3,\"method\":\"account/rateLimits/read\",\"params\":{}}\n";
+        if let Some(s) = sink.as_mut() {
+            let _ = s.write_all(reqs.as_bytes());
+        }
+    } // stdin dropped here: the app-server answers and exits on EOF
+    // the app-server answers and exits on stdin EOF; never wait forever — a
+    // reader thread drains stdout while the main thread bounds the wait the
+    // way the bash kill loop does, then kills what is left
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout {
+            let _ = out.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let mut waited = 0;
+    while waited < 150 {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            _ => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                waited += 1;
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let text = reader.join().unwrap_or_default();
+    // not logged in: "account":null, or the nested account/read envelope
+    let account_null = text.match_indices("\"account\"").any(|(i, _)| {
+        let rest = &text[i + 9..];
+        let rest = rest.trim_start_matches([' ', '\t']);
+        if let Some(r) = rest.strip_prefix(':') {
+            let r = r.trim_start_matches([' ', '\t']);
+            if r.starts_with("null") {
+                return true;
+            }
+            if let Some(r) = r.strip_prefix('{') {
+                let r = r.trim_start_matches([' ', '\t']);
+                if r.starts_with("\"account\"") {
+                    let r = r[9..].trim_start_matches([' ', '\t']);
+                    return r.starts_with(':') && r[1..].trim_start().starts_with("null");
+                }
+            }
+        }
+        false
+    });
+    if account_null {
+        lines.push("codex — not logged in (run codex login)".into());
+        return lines;
+    }
+    let rate_line = text
+        .lines()
+        .find(|l| {
+            let c = l.replace(' ', "");
+            c.contains("\"id\":3")
+        })
+        .unwrap_or("");
+    if rate_line.is_empty() {
+        lines.push("codex — app-server did not answer (is codex logged in?)".into());
+        return lines;
+    }
+    for row in parse_codex_rows(rate_line) {
+        let f: Vec<&str> = row.split('\t').collect();
+        let (label, pct, res, plan) = (f[0], f[1], f[2], f[3]);
+        let psuffix = if plan.is_empty() {
+            String::new()
+        } else {
+            format!(" — {plan}")
+        };
+        lines.push(format!(
+            "codex{psuffix} {label} {pct}%{}",
+            quota_fmt_reset(res)
+        ));
+    }
+    lines
+}
+
+fn quota_cmd(_report: bool) -> io::Result<()> {
+    let timeout = std::env::var("TMUX_FZF_QUOTA_TIMEOUT").unwrap_or_else(|_| "15".into());
+    let mut out = String::new();
+    for line in quota_lines(&timeout) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        out.push_str(&line);
+        out.push('\n');
     }
     print!("{out}");
     Ok(())
@@ -1191,10 +1441,9 @@ fn split_chunks(arr: &str) -> Vec<String> {
     out
 }
 
-fn parse_claude() -> io::Result<()> {
-    let mut body = String::new();
-    io::stdin().read_to_string(&mut body)?;
-    if let Some(arr) = json_arr(&body, "limits") {
+fn parse_claude_rows(body: &str) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    if let Some(arr) = json_arr(body, "limits") {
         for c in split_chunks(&arr) {
             let Some(pct) = json_num(&c, "percent") else { continue };
             let res = json_str(&c, "resets_at").unwrap_or_default();
@@ -1204,27 +1453,35 @@ fn parse_claude() -> io::Result<()> {
                 label.push_str(" · ");
                 label.push_str(&mdl);
             }
-            println!("{label}\t{pct}\t{res}");
+            rows.push(format!("{label}\t{pct}\t{res}"));
         }
-        return Ok(());
+        return rows;
     }
     for (key, lab) in [("five_hour", "5h"), ("seven_day", "week"), ("seven_day_opus", "week-opus")] {
-        if let Some(v) = json_obj(&body, key) {
+        if let Some(v) = json_obj(body, key) {
             if let Some(u) = json_num(&v, "utilization") {
                 let r = json_str(&v, "resets_at").unwrap_or_default();
-                println!("{lab}\t{u}\t{r}");
+                rows.push(format!("{lab}\t{u}\t{r}"));
             }
         }
+    }
+    rows
+}
+
+fn parse_claude() -> io::Result<()> {
+    let mut body = String::new();
+    io::stdin().read_to_string(&mut body)?;
+    for row in parse_claude_rows(&body) {
+        println!("{row}");
     }
     Ok(())
 }
 
-fn parse_codex() -> io::Result<()> {
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    let plan = json_str(&line, "planType").unwrap_or_default();
+fn parse_codex_rows(line: &str) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    let plan = json_str(line, "planType").unwrap_or_default();
     for slot in ["primary", "secondary"] {
-        let Some(v) = json_obj(&line, slot) else { continue };
+        let Some(v) = json_obj(line, slot) else { continue };
         let Some(up) = json_num(&v, "usedPercent") else { continue };
         let ra = json_num(&v, "resetsAt").unwrap_or_default();
         let wm = json_num(&v, "windowDurationMins");
@@ -1237,7 +1494,16 @@ fn parse_codex() -> io::Result<()> {
             },
             None => "?".to_string(),
         };
-        println!("{label}\t{up}\t{ra}\t{plan}");
+        rows.push(format!("{label}\t{up}\t{ra}\t{plan}"));
+    }
+    rows
+}
+
+fn parse_codex() -> io::Result<()> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    for row in parse_codex_rows(&line) {
+        println!("{row}");
     }
     Ok(())
 }
@@ -1340,6 +1606,9 @@ fn main() -> io::Result<()> {
             return mru_cmd(std::env::args().skip(2).collect::<Vec<String>>())
         }
         Some("snapshot") => return print_snapshot(),
+        Some("quota") => {
+            return quota_cmd(std::env::args().nth(2).map(|s| s == "--report").unwrap_or(false))
+        }
         Some("preview") => {
             return print_preview(std::env::args().nth(2).unwrap_or_default().as_str())
         }

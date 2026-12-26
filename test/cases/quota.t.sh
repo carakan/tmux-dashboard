@@ -69,4 +69,44 @@ dump=$(cat "$SANDBOX/fzf-dump")
 assert_contains "a missing login is reported" "claude — not logged in" "$dump"
 assert_contains "the other provider still reports" "codex — pro 5h 12%" "$dump"
 
+# the rust orchestration and the awk/curl fallback agree byte for byte on the
+# same fixtures — report, expired login, and the codex not-logged-in path
+mkdir -p "$HOME/.claude"
+cat > "$HOME/.claude/.credentials.json" <<'CREDS'
+{"claudeAiOauth":{"accessToken":"sk-ant-oat-test","subscriptionType":"max"}}
+CREDS
+a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/quota.sh" --report 2>/dev/null)"
+b="$("$REPO_ROOT/scripts/quota.sh" --report 2>/dev/null)"
+assert_eq "quota report parity rust vs awk" "$a" "$b"
+case "$b" in
+    *"claude — max 5h 42.0%"*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "the rust report carries the windows" "1" "$ok"
+
+a="$(TMUX_FZF_NO_RUST=1 STUB_CURL_CODE=401 "$REPO_ROOT/scripts/quota.sh" --report 2>/dev/null)"
+b="$(STUB_CURL_CODE=401 "$REPO_ROOT/scripts/quota.sh" --report 2>/dev/null)"
+assert_eq "expired-login parity" "$a" "$b"
+case "$b" in
+    *"claude — login expired"*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "expired login reported by both halves" "1" "$ok"
+
+cat > "$STUB_BIN/codex" <<'CODEX'
+#!/usr/bin/env bash
+cat > /dev/null
+printf '%s\n' '{"id":1,"result":{}}'
+printf '%s\n' '{"id":2,"result":{"account":null}}'
+CODEX
+chmod +x "$STUB_BIN/codex"
+a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/quota.sh" --report 2>/dev/null)"
+b="$("$REPO_ROOT/scripts/quota.sh" --report 2>/dev/null)"
+assert_eq "codex-not-logged-in parity" "$a" "$b"
+case "$b" in
+    *"codex — not logged in"*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "codex not-logged-in reported by both halves" "1" "$ok"
+
 finish "quota.t.sh"

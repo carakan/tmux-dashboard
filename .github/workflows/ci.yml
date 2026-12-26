@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: crate unit tests
+        run: cargo test -q --manifest-path rust/tmfzf-board/Cargo.toml
+      - name: plugin suite (stubbed tmux and fzf, no live server)
+        run: bash test/run.sh
+      - name: shell syntax
+        run: |
+          for f in scripts/*.sh scripts/.pane-render scripts/.preview scripts/.preview-session main.sh main.tmux; do
+            bash -n "$f"
+          done
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-13
+            target: x86_64-apple-darwin
+          - os: macos-14
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: build
+        run: cargo build --release --manifest-path rust/tmfzf-board/Cargo.toml --target ${{ matrix.target }}
+      - name: package
+        run: |
+          name="tmfzf-board-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "rust/tmfzf-board/target/${{ matrix.target }}/release/tmfzf-board" "dist/$name/"
+          cat > "dist/$name/README" <<'DOC'
+          tmfzf-board — the rust half of tmux-fzf.
+
+          Install: copy this binary to
+          ~/.tmux/plugins/tmux-fzf/rust/tmfzf-board/target/release/tmfzf-board
+          (the path the plugin's scripts resolve it at), then
+          `tmux source-file ~/.tmux/plugins/tmux-fzf/main.tmux`.
+          The plugin keeps its awk/bash fallbacks, so an install without the
+          binary works exactly as before; TMUX_FZF_NO_RUST=1 forces them.
+          DOC
+          tar -czf "$name.tar.gz" -C "dist/$name" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tmfzf-board-${{ matrix.target }}
+          path: tmfzf-board-*.tar.gz

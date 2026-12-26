@@ -501,6 +501,33 @@ split for overlong words, SGR re-emitted at each continuation — instead of
 letting the right edge clip. `.preview-session` is now a two-line delegate
 to `.preview`; the session target extraction is identical.
 
+## Sixteenth pass (quota orchestration + CI releases, 2026-12-26)
+
+The quota orchestration moved into `tmfzf-board quota`: credentials probe,
+the curl call with `TMUX_FZF_QUOTA_TIMEOUT`, the codex app-server spawn with
+a reader thread and the same 150×100 ms bounded wait the bash kill loop
+uses, and the reset formatting. The JSON shapes stay in parse-claude/
+parse-codex (now split into `*_rows` producers the stdin wrappers and the
+orchestration share) so both halves parse identically. quota.sh delegates
+the whole report to the binary and keeps the awk/curl/kill-loop body for
+`TMUX_FZF_NO_RUST=1`; quota.t.sh pins report, expired-login and
+codex-not-logged-in parity.
+
+Three traps: rust `Command` output keeps the trailing newline bash's
+`$(...)` strips, so the `-w '%{http_code}'` status code landed as an empty
+string ("no response (network?)") until trimmed; GNU `date -d` understands
+the RFC 3339 offset while the BSD branch must strip it — stripping on the
+GNU side read the instant as local time, four hours off; and the bash status
+loop emitted a pid-less `idle` for empty input lines while the rust port
+skipped them, fixed by guarding the bash loop. The git badge also stops at
+the first `...` (`${gbr%%...*}`), the tracking/ahead suffix is not part of
+it.
+
+`.github/workflows/ci.yml`: every push and PR runs cargo test, the stubbed
+plugin suite and bash -n over the scripts; tag `v*` builds the board for
+linux x86_64/aarch64 and macOS x86_64/arm64 and uploads tarballs with an
+install README. Suite 21/21 twice.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown

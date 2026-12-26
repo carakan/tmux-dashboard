@@ -460,6 +460,7 @@ compute_snapshot() {
     # instead.
     pane_statuses=""
     while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot; do
+        [ -n "$pid" ] || continue
         state=""
         if [[ "$pdead" == "1" ]]; then
             state=dead
