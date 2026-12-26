@@ -580,7 +580,33 @@ Unit tests now pin the replay semantics, the cycle wrap, the age buckets
 and the contract left-trim (11 total). Suite 21/21 twice; the live smoke
 still shows the dotfiles omp pane at ✔2/2 from its own transcript.
 
+## Nineteenth pass (peers: parent links and the orchestrator role, 2026-12-26)
+
+Reviewed zazencodes/tmux-agent-plane for the "agents that know about each
+other" idea and took its two structural mechanisms, minus the daemon: the
+parent link and the per-project orchestrator role now ride on plain tmux user
+options. `agent-hub.sh spawn` writes `@tmfzf-parent` onto the new pane;
+`agent-hub.sh orchestrator set|clear [pane]` stores `<pane> <agent pid>` in
+the session option `@tmfzf-orchestrator`. The snapshot appends both options
+as the last two PANES fields in the rust half and in the bash body alike, and
+the agents contract grew three fields (parent, role, agent pid); the role
+counts only on the row of the pane it names while that agent process still
+runs, so a replacement never inherits it and a stranger cannot clear it.
+`agent-hub.sh list --json` is the machine-readable peer view; the README
+gained a "How it is implemented" overview and an "Agents that know each
+other" section, and FUTURE-WORK.md records the tap and tmux-agent-status
+features left on the shelf.
+
+Two traps cost time here. A case stub whose `printf` format ends in `%%s`
+emits a literal "%s" and, with two arguments, bash repeats the whole format:
+the stub silently doubled every pane row. And a stub `set-option` loop whose
+recording branch forgets `shift` spins forever on the value argument, which
+reads as a hung case, not a stuck loop.
+
 ## Empirical facts (verified, do not re-derive)
+- The ps builtin shadows PATH in every bash child on this machine: a bare
+  `ps` inside a script never sees a stub `ps` on PATH. The bash halves must
+  call `command ps`; the rust binary's `Command::new("ps")` already does.
 - Test fixtures never hardcode the user: the process case's ps stub and row
   assertion pinned `carakan`, but the same-user branch compares the column
   against `whoami` and the runner's user is `runner`. Use `$(whoami)`.

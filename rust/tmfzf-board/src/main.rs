@@ -399,8 +399,11 @@ fn print_snapshot() -> io::Result<()> {
         _ => "#{pane_current_command} · #{pane_current_path}#{?pane_active, ●,}#{?window_zoomed_flag, 󰩨,}"
             .to_string(),
     };
+    // The last two fields carry the peer metadata the agents contract
+    // publishes: the parent link spawn writes and the session's orchestrator
+    // role, both plain tmux user options so they outlive every cache file.
     let panes_fmt = format!(
-        "#{{pane_id}}{s}#S:#{{window_index}}.#{{pane_index}}{s}#S{s}#{{window_index}}{s}#{{window_name}}{s}#{{pane_current_command}}{s}#{{pane_dead}}{s}{fmt}{s}#{{pane_current_path}}{s}#{{pane_pid}}",
+        "#{{pane_id}}{s}#S:#{{window_index}}.#{{pane_index}}{s}#S{s}#{{window_index}}{s}#{{window_name}}{s}#{{pane_current_command}}{s}#{{pane_dead}}{s}{fmt}{s}#{{pane_current_path}}{s}#{{pane_pid}}{s}#{{@tmfzf-parent}}{s}#{{@tmfzf-orchestrator}}",
         s = sep,
         fmt = fmt
     );

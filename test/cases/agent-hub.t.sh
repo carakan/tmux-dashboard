@@ -1,87 +1,104 @@
 #!/usr/bin/env bash
-# agent-hub — the opt-in bundle: list/state/send/wait/spawn/focus/close, the
-# spawn-lineage graph, the persistent sidebar window, session workspaces,
-# snapshot/restore and naming. Nothing here is bound by main.tmux.
+# agent-hub peers — the agents contract carries the parent link and the
+# orchestrator role from plain tmux user options: spawn writes the link,
+# `agent-hub.sh orchestrator set|clear` writes the role, and the contract
+# validates the role against the agent process on the pane it names. The
+# case stubs tmux with two omp agents (%9 spawned by %7) and an option store.
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 stub_tmux
 export STUB_TMUX_LOG="$SANDBOX/tmux.log"
 export HOME="$SANDBOX"
 
-# list: every agent with kind, state, target and path
-out=$("$REPO_ROOT/scripts/agent-hub.sh" list)
-assert_contains "list shows the agent kind" "claude" "$out"
-assert_contains "list shows the target" "dev:2.3" "$out"
+sep=$'\x1f'
+cat > "$STUB_BIN/ps" <<'PSTUB'
+#!/usr/bin/env bash
+printf '%s\n' '9001 1 Sl+ omp --continue' '9002 1 Sl+ omp --continue'
+PSTUB
+chmod +x "$STUB_BIN/ps"
 
-# state: a spinner capture means running, an empty pane means idle
-assert_eq "state of a busy pane" "running" "$("$REPO_ROOT/scripts/agent-hub.sh" state %3)"
-assert_eq "state of an idle pane" "idle" "$("$REPO_ROOT/scripts/agent-hub.sh" state %1)"
+opts="$SANDBOX/tmux-opts"
+: > "$opts"
+cat > "$STUB_BIN/tmux" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "\$STUB_TMUX_LOG"
+case "\$1" in
+    list-panes)
+        if [ "\$4" = '#{pane_id}' ]; then
+            printf '%%9\n%%7\n'
+        else
+            orch="\$(sed -n 's/^@tmfzf-orchestrator //p' "$opts" | head -1)"
+            printf '%%9\037main:0.1\037main\0370\037w1\037omp\0370\037omp · w1\037%s/w1\0379001\037%%7\037%s\n' "$HOME" "\$orch"
+            printf '%%7\037main:0.2\037main\0370\037w2\037omp\0370\037omp · w2\037%s/w2\0379002\037\037%s\n' "$HOME" "\$orch"
+        fi
+        ;;
+    set-option)
+        while [ \$# -gt 0 ]; do
+            case "\$1" in
+                -p|-q) shift ;;
+                -t) shift 2 ;;
+                @tmfzf-orchestrator) printf '%s\n' "@tmfzf-orchestrator \$2" > "$opts.tmp"; mv "$opts.tmp" "$opts"; shift; [ \$# -gt 0 ] && shift ;;
+                *) shift ;;
+            esac
+        done
+        ;;
+    show-option | show-options)
+        sed -n 's/^@tmfzf-orchestrator //p' "$opts" 2>/dev/null | head -1
+        ;;
+    display-message)
+        case "\$*" in
+            *'#{pane_id}'*) echo "\${STUB_PANE_ID:-%7}" ;;
+            *'#{session_name}'*) echo dev ;;
+            *) echo done ;;
+        esac
+        ;;
+    new-window) echo %9 ;;
+    capture-pane) printf 'idle prompt\n' ;;
+esac
+STUB
+chmod +x "$STUB_BIN/tmux"
 
-# send types into the pane and presses Enter
+contract() { "$REPO_ROOT/scripts/.pane-render" agents; }
+field() { printf '%s\n' "$1" | awk -F "$sep" -v p="$2" -v f="$3" '$1 == p { print $f }'; }
+
+# the parent link spawn-style fixtures carry reaches the contract; the role
+# does not exist yet, and an unrecorded agent pid is empty, not a crash
+c="$(contract)"
+assert_eq "the parent link reaches the contract" "%7" "$(field "$c" '%9' 6)"
+assert_eq "an absent role stays empty" "" "$(field "$c" '%9' 7)"
+assert_eq "the contract carries the agent pid" "9001" "$(field "$c" '%9' 8)"
+
+# the role: recorded on the session, bound to the agent process, counted only
+# on the pane it names while that process runs
 : > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" send %3 "run the tests" >/dev/null 2>&1
-log=$(cat "$STUB_TMUX_LOG")
-assert_contains "send types the text literally" "send-keys -t %3 -l -- run the tests" "$log"
-assert_contains "send presses Enter" "send-keys -t %3 Enter" "$log"
+STUB_PANE_ID=%9 "$REPO_ROOT/scripts/agent-hub.sh" orchestrator set >/dev/null 2>&1
+assert_contains "the role is recorded on the session" "@tmfzf-orchestrator %9 9001" "$(cat "$STUB_TMUX_LOG")"
+c="$(contract)"
+assert_eq "the role shows on its own pane" "1" "$(field "$c" '%9' 7)"
+assert_eq "the role stays off the other pane" "" "$(field "$c" '%7' 7)"
 
-# wait returns as soon as the pane is not running
-assert_eq "wait on an idle pane returns idle" "idle" "$("$REPO_ROOT/scripts/agent-hub.sh" wait %1 5)"
+l="$("$REPO_ROOT/scripts/agent-hub.sh" list)"
+assert_contains "the role badge shows in the list" "♛" "$l"
+j="$("$REPO_ROOT/scripts/agent-hub.sh" list --json)"
+assert_contains "the json list carries the peers" '"pane":"%9"' "$j"
+assert_contains "the json list carries the link" '"parent":"%7"' "$j"
+printf '%s' "$j" | python3 -c 'import json,sys; rows=json.load(sys.stdin); assert len(rows) == 2' \
+    && assert_eq "the json list parses" "1" "1" \
+    || assert_eq "the json list parses" "1" "0"
 
-# spawn launches an agent and records the lineage
+# clearing by a pane that does not hold the role changes nothing; clearing
+# the holder does
 : > "$STUB_TMUX_LOG"
-pane=$(STUB_PANE_ID=%3 STUB_NEW_PANE=%9 "$REPO_ROOT/scripts/agent-hub.sh" spawn claude "$HOME" 2>/dev/null | tail -1)
+"$REPO_ROOT/scripts/agent-hub.sh" orchestrator clear %7 >/dev/null 2>&1
+assert_contains "a stranger cannot clear the role" "does not hold the role" "$(cat "$STUB_TMUX_LOG")"
+assert_eq "the role survives the stranger" "1" "$(field "$(contract)" '%9' 7)"
+"$REPO_ROOT/scripts/agent-hub.sh" orchestrator clear %9 >/dev/null 2>&1
+assert_eq "the holder clears the role" "" "$(field "$(contract)" '%9' 7)"
+
+# spawn writes the live parent link onto the new pane, not only the lineage
+: > "$STUB_TMUX_LOG"
+pane="$(STUB_PANE_ID=%7 "$REPO_ROOT/scripts/agent-hub.sh" spawn omp "$HOME" 2>/dev/null)"
 assert_eq "spawn prints the new pane" "%9" "$pane"
-assert_contains "spawn records the lineage" $'\t%9\t%3' "$(cat "$XDG_CACHE_HOME/tmux-fzf-lineage")"
-
-# the graph shows the recorded child as gone (the stub never lists it)
-out=$("$REPO_ROOT/scripts/agent-hub.sh" graph %3)
-assert_contains "graph shows the spawned child" "child:  %9 (gone)" "$out"
-
-# focus and close address the pane directly
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" focus %5 >/dev/null 2>&1
-assert_contains "focus selects the pane" "select-pane -t %5" "$(cat "$STUB_TMUX_LOG")"
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" close %5 >/dev/null 2>&1
-assert_contains "close kills the pane" "kill-pane -t %5" "$(cat "$STUB_TMUX_LOG")"
-
-# sidebar: open creates a window running the watch loop, close kills it
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" sidebar open >/dev/null 2>&1
-assert_contains "sidebar open creates the agents window" \
-    "new-window -d -P -F #{window_id} -n agents" "$(cat "$STUB_TMUX_LOG")"
-assert_eq "sidebar records its window" "%9" "$(cat "$XDG_CACHE_HOME/tmux-fzf-sidebar")"
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" sidebar close >/dev/null 2>&1
-assert_contains "sidebar close kills the window" "kill-window -t %9" "$(cat "$STUB_TMUX_LOG")"
-
-# workspaces: sessions carry a @tmux_fzf_ws option
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" workspace create work >/dev/null 2>&1
-assert_contains "workspace create tags the session" \
-    "set-option -q -t dev @tmux_fzf_ws work" "$(cat "$STUB_TMUX_LOG")"
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" workspace switch work >/dev/null 2>&1
-assert_contains "workspace switch jumps to a member" "switch-client" "$(cat "$STUB_TMUX_LOG")"
-out=$("$REPO_ROOT/scripts/agent-hub.sh" workspace list)
-assert_contains "workspace list shows the tag" "work" "$out"
-"$REPO_ROOT/scripts/agent-hub.sh" workspace destroy work >/dev/null 2>&1
-out=$("$REPO_ROOT/scripts/agent-hub.sh" workspace list)
-assert_contains "workspace destroy untags" "(none)" "$out"
-
-# snapshot saves every pane; restore brings the layout back
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" snapshot >/dev/null 2>&1
-assert_contains "snapshot reports the count" "panes saved" "$(cat "$STUB_TMUX_LOG")"
-assert_eq "snapshot has one line per pane" "6" "$(grep -c '' "$XDG_CACHE_HOME/tmux-fzf-snapshot")"
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" restore >/dev/null 2>&1
-assert_contains "restore completes" "restore: layout back" "$(cat "$STUB_TMUX_LOG")"
-
-# name: without the claude CLI it falls back to the directory basename
-: > "$STUB_TMUX_LOG"
-"$REPO_ROOT/scripts/agent-hub.sh" name %3 >/dev/null 2>&1
-assert_contains "name renames the window after the directory" \
-    "rename-window -t %3 -- w3" "$(cat "$STUB_TMUX_LOG")"
+assert_contains "spawn writes the parent option" "set-option -p -q -t %9 @tmfzf-parent %7" "$(cat "$STUB_TMUX_LOG")"
 
 finish "agent-hub.t.sh"

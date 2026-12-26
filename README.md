@@ -16,6 +16,16 @@
 - User menu (run custom commands).
 - Preview sessions, windows and panes.
 - Multiple selection.
+- Agents that know about each other: parent links and a per-project orchestrator role ride on tmux user options and reach the pane tree, the tasks picker and the agent CLI (`scripts/agent-hub.sh`).
+
+## How it is implemented
+
+Two halves share one contract, and the split is by what each half is good at:
+
+- **The rust half** (`rust/tmfzf-board`, a ratatui binary) computes everything that is hot, stateful or parity-sensitive: the snapshot (the pane list, process-tree agent detection, state inference, git badges), the status-bar segment, the quota orchestration (curl and `codex app-server` with bounded waits), the preview folding, the MRU logs, and the agent-work / task-registry / revive-log / cycle computations. It also runs the live agent board and sidebar.
+- **The bash half** owns the interactive pickers, the key bindings, the hooks and the sidecar contracts — the parts that must stay portable to any tmux install (bash 3.2, no GNU-only tools).
+- **One contract, one source of truth**: `.pane-render` fills a snapshot (CUR/LAST/EXCL/MRU/PS plus PANES, AGENTS, STATUS and GIT blocks) and every renderer, script and the rust half reads those blocks back; the agents contract adds peer fields (parent link, orchestrator role, agent pid) on top. Nothing parses a second source.
+- Every migrated computation keeps its bash/awk body as the `TMUX_FZF_NO_RUST=1` fallback, and `test/run.sh` pins the two halves byte-identical: 21 hermetic cases against stubbed tmux, fzf and ps, plus the crate's own unit tests.
 
 # Installation
 
@@ -445,6 +455,16 @@ or call the script from any binding of your own:
 ```tmux
 bind-key C-Space run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-nav.sh next'
 ```
+
+## Agents that know each other
+
+Every agent pane is one row of the agents contract — id, target, path, kind, state, **parent link**, **orchestrator role** and **agent pid** — in the server's own pane order. The last three ride on plain tmux user options, so they outlive every cache file and need no daemon:
+
+- **Parent link.** `agent-hub.sh spawn <kind> [directory]` writes `@tmfzf-parent` onto the new pane and records the lineage; `agent-hub.sh graph [pane]` prints who spawned whom. The contract publishes the link, so any picker or script can tell who started an agent.
+- **Orchestrator role.** `agent-hub.sh orchestrator set|clear [pane]` stores `<pane> <agent pid>` in the session option `@tmfzf-orchestrator` — at most one lead per project. The contract validates it against the agent process that still runs on the named pane, so a replacement agent in the same pane never inherits the role, and clearing by a pane that does not hold it changes nothing. `agent-hub.sh list` marks the holder ♛.
+- **Speaking to peers.** `agent-hub.sh list --json` is the machine-readable view of the server (pane, target, path, kind, state, parent, orchestrator, agent pid) for agents and coordination scripts; `send`, `wait`, `focus` and `close` operate on a named peer, and `wait` blocks until the peer stops running or dies.
+
+The contract is also the agent-side convention: name your peers in task text, delegate with `agent-hub.sh spawn`, and report a role change with `orchestrator set` before continuing the work.
 
 ## Cleanup
 

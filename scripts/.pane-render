@@ -355,8 +355,10 @@ compute_snapshot() {
     # MRU key — S:W.P indices shift when windows close), the S:W.P target,
     # session, window index, window name, current command, dead flag, the
     # display detail, the raw working directory and the pane's process id for
-    # subprocess listing.
-    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}")
+    # subprocess listing. The last two fields are the peer metadata user
+    # options, the same two the rust snapshot appends, so both halves hand
+    # the renderers byte-identical rows.
+    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}${sep}#{@tmfzf-parent}${sep}#{@tmfzf-orchestrator}")
     # debug hook: the rows as the renderers receive them
     if [ -n "${TMUX_FZF_RAW_DBG:-}" ]; then
         printf '%s\n' "$panes_raw" | sed "s/$sep/@/g; s/^/RAW: /" >&2
@@ -383,7 +385,10 @@ compute_snapshot() {
     # -ww: some ps implementations clamp the command column to the terminal
     # width, which would cut "/path/to/claude" off the end of a long
     # interpreter line and hide the agent.
-    ps -ww -axo pid=,ppid=,stat=,command= > "$ps_tmp" 2>/dev/null || { rm -f "$ps_tmp"; ps_tmp=""; }
+    # command ps: a shell can carry a ps builtin that shadows PATH (this
+    # machine's bash does), and the builtin would hide the stubs and the real
+    # process table alike
+    command ps -ww -axo pid=,ppid=,stat=,command= > "$ps_tmp" 2>/dev/null || { rm -f "$ps_tmp"; ps_tmp=""; }
     agent_roots=""
     agent_rows=""
     if [[ -n "$ps_tmp" ]]; then
@@ -465,7 +470,7 @@ compute_snapshot() {
     # command that prints nothing, so missing files are guarded by -f tests
     # instead.
     pane_statuses=""
-    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot; do
+    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch; do
         [ -n "$pid" ] || continue
         state=""
         if [[ "$pdead" == "1" ]]; then
@@ -1033,9 +1038,12 @@ case "$mode" in
         render_status
         ;;
     agents)
-        # One line per agent pane — id, target, path, kind, state — in the
-        # server's own pane order, dead excluded. The navigation script
-        # cycles on the first field; agent-hub lists and colors the rest.
+        # One line per agent pane — id, target, path, kind, state, parent
+        # link, orchestrator role, agent pid — in the server's own pane order,
+        # dead excluded. The navigation script cycles on the first field;
+        # agent-hub lists and colors the rest. The parent and role fields
+        # carry the tmux user options spawn and agent-hub write, so peers
+        # know who started them and who leads the project without any cache.
         compute_snapshot
         printf '%s\n' "$panes_raw" | awk -v sep="$sep" '
             BEGIN {
@@ -1046,6 +1054,7 @@ case "$mode" in
                     root = substr(AN[ia], 1, p - 1); rest = substr(AN[ia], p + 1)
                     q = index(rest, sep); if (q == 0) continue
                     aname[root] = substr(rest, q + 1)
+                    apid[root] = substr(rest, 1, q - 1)
                 }
                 nst = split(ENVIRON["pane_statuses"], S, "\n")
                 for (is = 1; is <= nst; is++) if (S[is] != "") {
@@ -1057,7 +1066,16 @@ case "$mode" in
                 stt = ($1 in st) ? st[$1] : ""
                 if (stt != "" && stt != "dead") {
                     kind = ($10 in aname) ? aname[$10] : "?"
-                    print $1 sep $2 sep $9 sep kind sep stt
+                    # the role is recorded on the session as "<pane> <agent
+                    # pid>"; it counts only on the row of that very pane while
+                    # that agent process still runs, so a replacement does
+                    # not inherit it
+                    orch = ""
+                    if ($12 != "") {
+                        r = index($12, " ")
+                        if (r > 0 && substr($12, 1, r - 1) == $1 && substr($12, r + 1) == apid[$10]) orch = "1"
+                    }
+                    print $1 sep $2 sep $9 sep kind sep stt sep (($11 != "") ? $11 : "-") sep orch sep apid[$10]
                 }
             }'
         ;;

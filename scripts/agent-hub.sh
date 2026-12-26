@@ -5,7 +5,8 @@
 # it yourself, bind it yourself, or point your agents at it (the README has
 # the one-line hint).
 #
-#   agent-hub.sh list                   every agent: kind, state, target, path
+#   agent-hub.sh list [--json]         every agent: kind, state, target, path
+#                                     with parent link, role and agent pid
 #   agent-hub.sh state <pane>           one pane's state (working/ask/idle/…)
 #   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
 #   agent-hub.sh wait <pane> [secs]     until the pane stops running (or dies)
@@ -13,6 +14,7 @@
 #   agent-hub.sh focus <pane>           jump to a pane (its window follows)
 #   agent-hub.sh close <pane>           kill a pane
 #   agent-hub.sh graph [pane]           recorded spawn lineage: parents and children
+#   agent-hub.sh orchestrator set|clear [pane]  the project's lead role
 #   agent-hub.sh sidebar open|close     a persistent window with the live agent list
 #   agent-hub.sh workspace <sub> ...    group sessions: list|create|switch|move|destroy
 #   agent-hub.sh snapshot               write the current layout for restore
@@ -22,6 +24,7 @@ CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/.envs
 source "$CURRENT_DIR/.envs"
 
+sep=$'\x1f'
 cache="${XDG_CACHE_HOME:-$HOME/.cache}"
 lineage_file="$cache/tmux-fzf-lineage"
 sidebar_file="$cache/tmux-fzf-sidebar"
@@ -34,14 +37,25 @@ hub_usage() {
 }
 
 cmd_list() {
-    local out
+    local json="${1:-}" out
     out=$("$CURRENT_DIR/.pane-render" agents) || hub_die 'list: snapshot failed'
     if [ -z "$out" ]; then
-        printf 'no agents running\n'
+        if [ "$json" = "--json" ]; then printf '[]\n'; else printf 'no agents running\n'; fi
         return 0
     fi
-    printf '%s\n' "$out" | while IFS=$'\x1f' read -r id target path kind state; do
-        printf '%-14s %-8s %-14s %s\n' "$kind" "$state" "$target" "$path"
+    if [ "$json" = "--json" ]; then
+        printf '%s\n' "$out" | awk -F "$sep" '
+            function esc(s) { gsub(/[\\"]/, "\\\\&", s); return s }
+            BEGIN { printf "[" }
+            NR > 1 { printf "," }
+            { printf "{\"pane\":\"%s\",\"target\":\"%s\",\"path\":\"%s\",\"kind\":\"%s\",\"state\":\"%s\",\"parent\":\"%s\",\"orchestrator\":%s,\"agent_pid\":\"%s\"}", esc($1), esc($2), esc($3), esc($4), esc($5), esc($6), ($7 == "1" ? "true" : "false"), esc($8) }
+            END { printf "]\n" }'
+        return 0
+    fi
+    printf '%s\n' "$out" | while IFS="$sep" read -r id target path kind state parent orch apid; do
+        [ "$orch" = "1" ] && badge=" ♛" || badge=""
+        [ "$parent" != "-" ] && peer="  parent $parent" || peer=""
+        printf '%-14s %-8s %-14s %s%s%s\n' "$kind" "$state" "$target" "$path" "$badge" "$peer"
     done
 }
 
@@ -117,6 +131,9 @@ cmd_spawn() {
     parent=$(tmux display-message -p '#{pane_id}' 2>/dev/null)
     pane=$(tmux new-window -d -P -F '#{pane_id}' -c "$path" "$kind") || hub_die 'spawn failed'
     if [ -n "$parent" ] && [ "$parent" != "$pane" ]; then
+        # the live parent link the agents contract publishes; the lineage
+        # file below keeps the history for graph
+        tmux set-option -p -q -t "$pane" @tmfzf-parent "$parent"
         printf '%s\t%s\t%s\n' "$(date +%s)" "$pane" "$parent" >>"$lineage_file"
         tail -200 "$lineage_file" >"$lineage_file.$$" 2>/dev/null \
             && mv -f "$lineage_file.$$" "$lineage_file"
@@ -187,8 +204,8 @@ cmd_sidebar() {
             # the loop behind "sidebar open": a live agent list, refreshed
             while :; do
                 printf '\033[2J\033[Hagents — live · jump: M-k/M-j · quit: prefix d\n\n'
-                "$CURRENT_DIR/.pane-render" agents 2>/dev/null \
-                    | while IFS=$'\x1f' read -r id target path kind state; do
+                    "$CURRENT_DIR/.pane-render" agents 2>/dev/null \
+                    | while IFS="$sep" read -r id target path kind state parent orch apid; do
                     case "$state" in
                         running) g='⣽'; c='33' ;;
                         ask)     g='❓'; c='31' ;;
@@ -289,6 +306,41 @@ cmd_workspace() {
     esac
 }
 
+cmd_orchestrator() {
+    local action="${1:-}" pane="${2:-}"
+    local ses out agentpid cur
+    ses=$(tmux display-message -p '#{session_name}') || hub_die 'orchestrator: no session'
+    case "$action" in
+        set)
+            if [ -z "$pane" ]; then
+                pane=$(tmux display-message -p '#{pane_id}') || hub_die 'orchestrator: no pane'
+            fi
+            out=$("$CURRENT_DIR/.pane-render" agents) || hub_die 'orchestrator: snapshot failed'
+            agentpid=$(printf '%s\n' "$out" | awk -F "$sep" -v p="$pane" '$1 == p { print $8 }')
+            [ -n "$agentpid" ] || hub_die "orchestrator: $pane is not an agent"
+            # bound to the agent process: a replacement in the same pane does
+            # not inherit the role, the agents contract re-checks the pid
+            tmux set-option -q "$ses" @tmfzf-orchestrator "$pane $agentpid"
+            tmux display-message $TMUX_FZF_CLIENT_ARG "orchestrator: $pane leads $ses"
+            ;;
+        clear)
+            cur=$(tmux show-option -qv "$ses" @tmfzf-orchestrator 2>/dev/null)
+            if [ -n "$pane" ]; then
+                if [ "${cur%% *}" != "$pane" ]; then
+                    tmux display-message $TMUX_FZF_CLIENT_ARG \
+                        "orchestrator: $pane does not hold the role"
+                    return 0
+                fi
+            fi
+            [ -n "$cur" ] && tmux set-option -qu "$ses" @tmfzf-orchestrator
+            tmux display-message $TMUX_FZF_CLIENT_ARG "orchestrator: role cleared"
+            ;;
+        *)
+            hub_die 'usage: agent-hub.sh orchestrator set|clear [pane]'
+            ;;
+    esac
+}
+
 cmd_snapshot() {
     # one line per pane: session, window index, window name, layout, pane
     # index, command, path, pane id
@@ -380,7 +432,8 @@ cmd_name() {
 }
 
 case "${1:-}" in
-    list)      cmd_list ;;
+    list)      shift; cmd_list "$@" ;;
+    orchestrator) shift; cmd_orchestrator "$@" ;;
     state)     shift; cmd_state "$@" ;;
     send)      shift; cmd_send "$@" ;;
     wait)      shift; cmd_wait "$@" ;;

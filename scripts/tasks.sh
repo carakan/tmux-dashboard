@@ -25,7 +25,9 @@ task_port() { # <pane_id> — the first TCP port its process tree listens on
     pid=$(tmux display-message -p -t "$1" '#{pane_pid}' 2>/dev/null) || return 0
     [ -n "$pid" ] || return 0
     # one level of children: a dev server is usually started by a wrapper
-    pids="$pid $(ps -axo pid=,ppid= 2>/dev/null | awk -v p="$pid" '$2 == p {print $1}' | tr '\n' ' ')"
+    # command ps: a ps builtin shadows PATH in some shells and would hide
+    # the stubs and the real process table alike
+    pids="$pid $(command ps -axo pid=,ppid= 2>/dev/null | awk -v p="$pid" '$2 == p {print $1}' | tr '\n' ' ')"
     command -v lsof >/dev/null 2>&1 || return 0
     lsof -nP -iTCP -sTCP:LISTEN -a -p "$(printf '%s' "$pids" | tr ' ' ',' | sed 's/,$//')" 2>/dev/null \
         | awk 'NR > 1 { sub(/.*:/, "", $9); print $9; exit }'
