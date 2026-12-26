@@ -16,7 +16,7 @@ jobs:
         run: cargo test -q --manifest-path rust/tmfzf-board/Cargo.toml
       - name: plugin suite (stubbed tmux and fzf, no live server)
         run: |
-          bash test/run.sh > /tmp/suite.log 2>&1; rc=$?
+          rc=0; bash test/run.sh > /tmp/suite.log 2>&1 || rc=$?
           # the log view needs repo rights; annotations do not, so a failure
           # reports itself through them
           grep -n -B1 -A6 '  FAIL ' /tmp/suite.log | sed 's/^/::error::/' || true
