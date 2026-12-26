@@ -554,6 +554,11 @@ XDG_CACHE_HOME is not `$HOME/.cache`, so fixtures must be written under
 pane at ✔2/2 from its own transcript.
 
 ## Empirical facts (verified, do not re-derive)
+- The GitHub ubuntu runners' awk counts CHARACTERS (UTF-8 wide) where this
+  machine's mawk counts bytes: any `substr` offset computed from `index()`
+  over a multibyte needle (the " · " detail separator) must measure the
+  needle (`length(" · ")`), never hardcode its byte width — a hardcoded 4
+  ate the first path character in every pick list on CI (suite run 51956552191).
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
   flag"). `TMUX_FZF_CLIENT_ARG` carries `-c`, so pin the client with a

@@ -566,9 +566,14 @@ render_flat() {
         if (ENVIRON["TMUX_FZF_ROW_DBG"] != "")
             printf "ROW8=[%s]\nROW9=[%s]\nNF=%d\n", $8, $9, NF > "/dev/stderr"
         p = index(tail, " · ")
+        if (ENVIRON["TMUX_FZF_ROW_DBG"] != "")
+            printf "ROWP=%d CMD=[%s] F6=[%s] HEAD=[%s]\n", p, cmd, $6, substr(tail, 1, p - 1) > "/dev/stderr"
         # the detail starts with the raw tmux command (node/…), which the
         # agent name replaced above — strip either form before the body
-        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == $6)) tail = substr(tail, p + 4)
+        # the offset measures the needle: awks differ in whether length() and
+        # index() count bytes or characters, and the needle is not one byte
+        # wide — a hardcoded 4 eats the first path character on wide awks
+        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == $6)) tail = substr(tail, p + length(" · "))
         print $2 ": " cmd (g != "" ? " " g : "") " " dim "· " colorize(restyle(tail, $9)) git_badge($9) rst
     }'
 }
@@ -653,7 +658,7 @@ render_tree() {
         p = index(tail, " · ")
         # a wrapped agent keeps the raw tmux command in the detail, so accept
         # either form of the prefix
-        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + 4)
+        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + length(" · "))
         tail = restyle(tail, $9)
         tail = colorize(tail) git_badge($9)
         b[id] = cmd (g != "" ? " " g : "") " " dim "· " tail rst
@@ -795,7 +800,7 @@ render_picks() {
         g = state_glyph(st)
         tail = det
         p = index(tail, " · ")
-        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + 4)
+        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + length(" · "))
         tail = colorize(restyle(tail, $9)) git_badge($9)
         body = cmd (g != "" ? " " g : "") " " dim "· " tail rst
         if (excl_current && tgt == cur) next

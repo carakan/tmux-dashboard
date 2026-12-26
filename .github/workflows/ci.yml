@@ -17,27 +17,6 @@ jobs:
       - name: plugin suite (stubbed tmux and fzf, no live server)
         run: |
           rc=0; bash test/run.sh > /tmp/suite.log 2>&1 || rc=$?
-          # probe: the path-style shrink under this runner's awk
-          awk 'BEGIN{
-             h="/tmp/x/home"; path="/tmp/x/home/dev/a";
-             if (h != "" && index(path, h) == 1) path = "~" substr(path, length(h) + 1);
-             print "PROBE-A:" path;
-             n=split("~/w1", a, "/"); out="";
-             for (i=1;i<n;i++){ c=a[i]; if (c=="") out=out "/"; else if (c=="~") out=out "~/"; else out=out substr(c,1,substr(c,1,1)=="."?2:1) "/" }
-             print "PROBE-B:" out a[n];
-          }' | sed 's/^/::error::/' || true
-          awk 'BEGIN{print "PROBE-C:" VERSION}' | sed 's/^/::error::/' || true
-          # probe D: the real renderer with a fixed HOME
-          mkdir -p /tmp/probehome/dev/authservice
-          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome TMUX_FZF_SHRINK_DBG=1 TMUX_FZF_ROW_DBG=1 TMUX_FZF_RAW_DBG=1;
-            scripts/.pane-render flat ) 2>&1 | grep -E 'RAW|htop|vim' | head -10 | cat -v | sed 's/^/PROBE-D: /' | sed 's/^/::error::/' || true
-          awk 'BEGIN{print "PROBE-G:[" ENVIRON["TMUX_FZF_PANE_PATH_STYLE"] "] HOME=[" ENVIRON["HOME"] "]"}' | sed 's/^/::error::/' || true
-          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
-            bash -x scripts/.pane-render flat ) 2>&1 | grep -c 'function shrink' | sed 's/^/PROBE-H-shrink-count: /' | sed 's/^/::error::/' || true
-          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
-            bash -x scripts/.pane-render flat ) 2>&1 | grep -m1 'awk -v sep' | cut -c1-220 | sed 's/^/PROBE-H-argv: /' | sed 's/^/::error::/' || true
-          ( . test/lib.sh; stub_tmux; export HOME=/tmp/probehome;
-            tmux list-panes -a -F x ) 2>&1 | grep -E 'htop|vim' | head -3 | cat -A | cut -c1-200 | sed 's/^/PROBE-I: /' | sed 's/^/::error::/' || true
           # the log view needs repo rights; annotations do not, so a failure
           # reports itself through them
           grep -n -B1 -A6 '  FAIL ' /tmp/suite.log | sed 's/^/::error::/' || true
