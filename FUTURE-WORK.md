@@ -188,3 +188,97 @@ Evaluated and deferred, with reasons:
 - **The 40%-of-terminal list width** (`listWidth`). Not copied: the
   picker geometry already belongs to `.envs` and the pinned `--tmux`
   options, and a second owner would fight the first.
+
+## From wainmann/agent-manager — candidate features (evaluated, undecided)
+
+The clone lives at `~/development/agent-manager` (a Go TUI over its own
+private tmux server). What it overlaps this repo already carries — do not
+rebuild: the agent list and its states, `spawn`/`send`/`wait`/`focus`/`close`
+(`agent-hub.sh`), the per-agent task lists (`agent-tasks.sh`), the background
+task registry (`tasks.sh`), resuming a closed conversation (`revive.sh`), MRU
+ordering (`mru.sh`), state and stuck inference, the quota probe. What follows
+is what agent-manager has and this repo does not, ordered by value per cost.
+Nothing here is implemented; the order is a proposal, not a decision.
+
+1. **Diff review with line comments, sent back as one review round** (their
+   `ctrl+r`, `c`, `C`, `d`; docs/usage.md "Diff review"). agent-manager opens
+   a full-file review of the session's repo: changed files with +/- counts,
+   the whole file in context with changed lines tinted, scope cycling
+   (uncommitted / vs-target / commit / staged), per-line draft comments that
+   survive restarts, and `C` sends the drafts as one numbered review prompt to
+   the agent. Comments carry stable ids so the agent can mark them handled.
+   Where it lands: a new picker action over the selected pane's repo. The
+   file list and the diffs need no rust — `git diff --color=always` per file
+   is the preview, and the board binary's folder already solves line widths.
+   Comments live in a per-repo cache file, the way the tasks registry does;
+   `C` assembles the numbered prompt and hands it to `agent-hub.sh send`. The
+   scope cycling and the side-by-side layout are the expensive half and can
+   wait for a second iteration.
+   Cost: medium. Parity: none, bash-only. Recommendation: implement first —
+   the single largest gap in this repo.
+
+2. **Saved prompts** (their Saved prompts; docs/usage.md). Named instructions
+   reused from the new-session form, the quick prompt, a focused session and
+   `spawn --saved` / `send --saved`.
+   Where it lands: a prompts file, one named section per prompt, plus a
+   `prompts` picker in the shape tasks.sh already has: select, then send to
+   the selected agent pane, copy to clipboard, or spawn with it.
+   Cost: small. Recommendation: implement.
+
+3. **Answer without attaching** (their `space` quick-prompt mode). Type a
+   message into the selected session's pane while staying in the list.
+   Where it lands: `agent-hub.sh send` already types text from a shell; the
+   missing piece is an in-picker binding — `alt-s` on the pane and session
+   pickers opens `tmux command-prompt` and sends what was typed to the
+   selected target. The picker's popup leaves the status line free, so no
+   nesting is needed.
+   Cost: small. Recommendation: implement.
+
+4. **Fork a conversation into a new pane** (their `f`; docs/usage.md "Forking
+   sessions"). Continue the same conversation in a separate named session,
+   sharing the source's directory and worktree.
+   Where it lands: `revive.sh` already relaunches with `--continue`; a fork is
+   the same launch into a new window while the original lives on. The
+   conversation id agent-manager captures is not tracked here, and `--continue`
+   per cwd is the closest honest approximation.
+   Cost: small-to-medium. Recommendation: later — revive covers the common
+   need.
+
+5. **Worktree spawn** (their worktree sessions: `--worktree`,
+   `<repo>-worktrees/<name>`, branch `am/<name>`). Spawn the agent into its
+   own git worktree so parallel agents do not collide on one checkout.
+   Where it lands: an option on `agent-hub.sh spawn` — `git worktree add`
+   plus a spawn in the new path; the lineage graph already records parent and
+   child, so the worktree link belongs beside it.
+   Cost: medium. Recommendation: later.
+
+6. **Notifications on ask and stuck** (their Notifications settings). A
+   terminal notification when an agent needs you, beyond the pulsing bell
+   inside the pickers.
+   Where it lands: the status script already runs on tmux's cadence; it can
+   diff each pane's state against a cache — the stuck cache directory is the
+   natural home — and fire a bell or `notify-send` on a transition into ask or
+   stuck, opt-in through `TMUX_FZF_NOTIFY=1`.
+   Cost: small-to-medium. Recommendation: later.
+
+7. **Restart on an empty context** (their `R`). Same name, directory and CLI,
+   fresh conversation.
+   Where it lands: one more action in revive.sh — kill plus relaunch without
+   `--continue`.
+   Cost: small. Recommendation: later, bundled with 4.
+
+8. **Cross-agent shared task list with claims and dependencies** (their
+   `task` and `reserve`).
+   Where it lands: agent-tasks.sh is per-agent (sidecar or capture). A shared
+   registry with claim and dependency edges belongs to agent-hub as the
+   coordination home.
+   Cost: medium-to-large. Recommendation: later — only valuable once agents
+   coordinate through this repo.
+
+Skipped outright, with reasons: mouse drag-reorder and the foldable group
+tree (fzf's mouse is scroll and click at best; a drag handle has no fzf
+equivalent), model and effort pickers probed from each CLI at runtime (a
+static list plus free input beats a per-CLI probe this repo cannot keep
+current), SSH connections (this repo is one tmux server by definition), the
+computer-stats footer (the board already carries live state), and theme
+symbol modes (the glyph table already re-skins every mark).
