@@ -201,21 +201,13 @@ is what agent-manager has and this repo does not, ordered by value per cost.
 Nothing here is implemented; the order is a proposal, not a decision.
 
 1. **Diff review with line comments, sent back as one review round** (their
-   `ctrl+r`, `c`, `C`, `d`; docs/usage.md "Diff review"). agent-manager opens
-   a full-file review of the session's repo: changed files with +/- counts,
-   the whole file in context with changed lines tinted, scope cycling
-   (uncommitted / vs-target / commit / staged), per-line draft comments that
-   survive restarts, and `C` sends the drafts as one numbered review prompt to
-   the agent. Comments carry stable ids so the agent can mark them handled.
-   Where it lands: a new picker action over the selected pane's repo. The
-   file list and the diffs need no rust — `git diff --color=always` per file
-   is the preview, and the board binary's folder already solves line widths.
-   Comments live in a per-repo cache file, the way the tasks registry does;
-   `C` assembles the numbered prompt and hands it to `agent-hub.sh send`. The
-   scope cycling and the side-by-side layout are the expensive half and can
-   wait for a second iteration.
-   Cost: medium. Parity: none, bash-only. Recommendation: implement first —
-   the single largest gap in this repo.
+   `ctrl+r`, `c`, `C`, `d`; docs/usage.md "Diff review"). **Implemented** as
+   `scripts/review.sh`: changed files with +/- counts, whole-file context
+   preview tinted through delta, per-line drafts in a per-repo cache that
+   survives restarts, stable ids an agent can mark handled, and alt-c sending
+   the drafts as one numbered prompt. Their scope cycling (uncommitted /
+   vs-target / commit / staged) and the side-by-side layout remain the
+   expensive second iteration; the repo defaults to the work tree vs HEAD.
 
 2. **Saved prompts** (their Saved prompts; docs/usage.md). **Implemented** as
    `scripts/prompts.sh`: one file per name under the cache, a picker with the

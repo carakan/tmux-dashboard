@@ -534,6 +534,20 @@ scripts/tasks.sh add 'make watch' ~/project   # launches in a new window, record
 
 The picker shows every registry task with its state — `running` while its pane lives, the ports it listens on (best effort, via `lsof`), or `stopped` after its command exits or you kill the window — and offers **focus** (jump to the pane), **restart** (launch a fresh one and forget the old) and **remove**; picking an agent task focuses the agent it belongs to. The registry is a plain file, `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-tasks`; nothing else reads or writes it. Drop `tasks` from `TMUX_FZF_ORDER` to hide the menu entry.
 
+## Diff review
+
+`review` opens the changed files of a repo — the current pane's by default, or
+any repo you pass — with their +/- counts, and previews the whole file in
+context with the changed lines tinted through [delta](https://github.com/dandavison/delta)
+when it is on the path. Entering a file picks one of its changed lines and
+drafts a comment for it; drafts live in a per-repo cache file and survive
+restarts. `alt-c` assembles every open draft into one numbered review prompt
+and sends it to the agent pane; `alt-d` drops all drafts. Draft ids are stable
+(`C1`, `C2`, …), so an agent that finishes a point can mark it handled with
+`review.sh handled <id>` and the next round skips it. The shell side of the
+same store: `files`, `lines <file>`, `comment <file>`, `send [repo] [pane]`,
+`drafts`, `forget <id>`, `forget-all`.
+
 ## Saved prompts
 
 `prompts` keeps named instructions as one file per name under the cache
