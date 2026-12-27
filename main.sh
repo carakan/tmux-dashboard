@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[[ -z "$TMUX_FZF_ORDER" ]] && TMUX_FZF_ORDER="copy-mode|session|window|pane|command|keybinding|clipboard|process|quota|tasks|revive|search"
+[[ -z "$TMUX_FZF_ORDER" ]] && TMUX_FZF_ORDER="copy-mode|session|window|pane|command|keybinding|clipboard|process|quota|tasks|prompts|revive|search"
 source "$CURRENT_DIR/scripts/.envs"
 
 items_origin="$(echo $TMUX_FZF_ORDER | tr '|' '\n')"
@@ -33,6 +33,7 @@ menu_desc() {
         clipboard) echo 'search clipboard history, paste or copy' ;;
         quota) echo 'claude and codex usage limits' ;;
         tasks) echo 'agent task lists and the command registry' ;;
+        prompts) echo 'saved prompts and the send history' ;;
         revive) echo 'revive recently closed agent panes' ;;
         copy-mode) echo 'copy-mode commands for the current selection' ;;
         search) echo 'grep the scrollback of every pane and jump to the match' ;;

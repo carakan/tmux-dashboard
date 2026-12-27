@@ -217,13 +217,12 @@ Nothing here is implemented; the order is a proposal, not a decision.
    Cost: medium. Parity: none, bash-only. Recommendation: implement first —
    the single largest gap in this repo.
 
-2. **Saved prompts** (their Saved prompts; docs/usage.md). Named instructions
-   reused from the new-session form, the quick prompt, a focused session and
-   `spawn --saved` / `send --saved`.
-   Where it lands: a prompts file, one named section per prompt, plus a
-   `prompts` picker in the shape tasks.sh already has: select, then send to
-   the selected agent pane, copy to clipboard, or spawn with it.
-   Cost: small. Recommendation: implement.
+2. **Saved prompts** (their Saved prompts; docs/usage.md). **Implemented** as
+   `scripts/prompts.sh`: one file per name under the cache, a picker with the
+   send history (every send appended, capped, re-sendable verbatim), recency
+   ordering from the MRU log, and `save`/`list`/`send`/`quick`/`forget` on the
+   shell side. Their `spawn --saved` has no counterpart here: agent-hub's
+   `spawn` takes free text already.
 
 3. **Answer without attaching** (their `space` quick-prompt mode). Type a
    message into the selected session's pane while staying in the list.

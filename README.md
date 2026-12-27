@@ -534,6 +534,21 @@ scripts/tasks.sh add 'make watch' ~/project   # launches in a new window, record
 
 The picker shows every registry task with its state — `running` while its pane lives, the ports it listens on (best effort, via `lsof`), or `stopped` after its command exits or you kill the window — and offers **focus** (jump to the pane), **restart** (launch a fresh one and forget the old) and **remove**; picking an agent task focuses the agent it belongs to. The registry is a plain file, `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-tasks`; nothing else reads or writes it. Drop `tasks` from `TMUX_FZF_ORDER` to hide the menu entry.
 
+## Saved prompts
+
+`prompts` keeps named instructions as one file per name under the cache
+(`~/.cache/tmux-fzf-prompts/`) and lists them in a picker with the send
+history. `enter` types the saved body into the current pane and presses
+Enter; `alt-s` picks the target pane instead; `alt-c` copies the body to the
+tmux buffer; `alt-e` edits a saved prompt in `$EDITOR`; `alt-d` forgets one.
+The history section below the saved prompts re-sends verbatim: every send is
+appended to a log (capped at fifty, the bodies only dropped rows used go with
+them), so a prompt you sent yesterday is one selection away without re-saving,
+and the saved prompts order by the MRU log — most recently sent first. Ad-hoc
+text goes into the same history with `prompts.sh quick <pane> <text…>`. The
+shell side of the same store: `prompts.sh save <name>` reads a body from
+stdin, `list`, `send <name> [pane]` and `forget <name>` script it.
+
 ## Reviving closed agents
 
 When an agent pane exits, a `pane-exited` hook installed by `main.tmux` (the same guarded pattern as the MRU hooks) appends one line to `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf-revive`: pane, session, window, directory and agent kind. Shell exits are not recorded; a pane whose tmux-agent-status sidecar exists is recorded as `agent` even when its command no longer looks like one. The log is capped at 50 entries.
