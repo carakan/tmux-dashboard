@@ -147,3 +147,44 @@ per risk first; 13 gates 20.
     repetition) are invisible. Copy: an agent-hub.sh report over the MRU log
     plus the transcript adapters of 13; the repeated-question mining needs
     those adapters, hence last.
+
+## From C0rWin/paneboard — UI pass (evaluated)
+
+The UI sweep after 14 and 16 landed: what of paneboard's dashboard
+(`view.go`, `theme.go`) was cloned into this repo now, and what was
+evaluated and left on the shelf. Cloned, because it was cheap and parity
+-safe in both halves (bash `.pane-render`, rust `tmfzf-board`):
+
+- **Attention-first ordering.** paneboard's counters lead with ⚠ stuck and
+  ❓ needs-you before the working glyph; the status segment here now leads
+  with stuck and ask the same way instead of running-first.
+- **The stuck vocabulary.** ⚠ in bold red (re-skinable like every other
+  glyph, `TMUX_FZF_GLYPH_STUCK` / `TMUX_FZF_COLOR_STUCK`), matching
+  paneboard's stuck color role, wired into tree, flat lists, legend,
+  session lines, the segment and the board — entry 14's state, not a new
+  one invented here.
+
+Evaluated and deferred, with reasons:
+
+- **Automatic dark/light theme** (`theme.go`'s `HasDarkBackground()` and
+  the two palettes). Deferred: this repo's colors arrive as ANSI codes
+  through the tmux environment, and a tmux status script cannot ask the
+  client terminal for its background without an OSC round trip tmux does
+  not proxy; the `TMUX_FZF_COLOR_*` table already covers every role the
+  palettes override.
+- **Header totals** (cost and tokens summed, closest-to-limit named in the
+  header). Deferred: the numbers come from transcripts, so the header is
+  gated on 13; the status segment already carries the per-state counts the
+  header would otherwise summarize.
+- **The progress mini-bar** (`miniBar(done, total)` from the plan).
+  Deferred: same gate — it draws the todo replay, which is 13's detail
+  field, not the capture heuristic's.
+- **The PR marker** (`prMark`, open/merged badges). Deferred: it needs a
+  `gh` call per repo pane; the git badges here already cover branch and
+  dirtiness, which is what the tree shows today.
+- **The age column** (seconds since last activity). Deferred: honest ages
+  need transcript or sidecar mtimes; a wall-clock guess next to a spinner
+  would be the one column this repo could not trust.
+- **The 40%-of-terminal list width** (`listWidth`). Not copied: the
+  picker geometry already belongs to `.envs` and the pinned `--tmux`
+  options, and a second owner would fight the first.
