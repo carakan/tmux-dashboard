@@ -80,3 +80,11 @@ for f in "$bodies"/*; do
     grep -qF "$f" "$hist" || orphans=$((orphans + 1))
 done
 assert_eq "dropped bodies are pruned" "0" "$orphans"
+# 9. a long body is cut with an ellipsis, never pretending to be whole
+{ printf 'x%.0s' $(seq 1 80); echo; } | "$P" save longbody
+out=$("$P" list)
+assert_contains "long previews carry an ellipsis" "$(printf 'x%.0s' $(seq 1 60))…" "$out"
+case "$out" in
+    *"$(printf 'x%.0s' $(seq 1 61))"*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the ellipsis cut past the width" ;;
+    *) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the ellipsis cut past the width" ;;
+esac

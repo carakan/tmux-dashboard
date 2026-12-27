@@ -2,6 +2,11 @@
 # Tests for scripts/.envs — FZF_DEFAULT_OPTS construction and preview arrays.
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
+# Pin the colour baseline: the shell running the suite may itself be
+# NO_COLOR/TERM=dumb, and the construction checks below assert exact strings.
+unset NO_COLOR
+export TERM=xterm-256color
+
 # Desktop defaults: geometry + preview window prepended, user options last
 # (fzf applies last occurrence wins, so the user's flags override the
 # plugin's defaults).
@@ -83,3 +88,16 @@ out=$(bash -c '
 assert_eq "client arg pins the client" "-c /dev/ttys004" "$out"
 
 finish "envs"
+
+# Accessibility tiers: NO_COLOR and TERM=dumb strip fzf's colours, appended
+# after every other option so they win.
+out=$(bash -c 'NO_COLOR=1 source "'"$REPO_ROOT"'/scripts/.envs"; printf "%s" "$FZF_DEFAULT_OPTS"')
+assert_contains "NO_COLOR strips colour last" "--no-color" "$out"
+out=$(bash -c 'TERM=dumb source "'"$REPO_ROOT"'/scripts/.envs"; printf "%s" "$FZF_DEFAULT_OPTS"')
+assert_contains "TERM=dumb strips colour last" "--no-color" "$out"
+
+# Truncation marks the cut with an ellipsis and leaves short text alone.
+out=$(bash -c 'source "'"$REPO_ROOT"'/scripts/.envs"; tmux_fzf_trunc 5 "abcdefgh"')
+assert_eq "trunc marks the cut with an ellipsis" "abcd…" "$out"
+out=$(bash -c 'source "'"$REPO_ROOT"'/scripts/.envs"; tmux_fzf_trunc 9 "abc"')
+assert_eq "trunc leaves short text alone" "abc" "$out"

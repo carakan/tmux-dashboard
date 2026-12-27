@@ -292,6 +292,12 @@ state glyphs actually on screen (plus `● current` and `󰩨 zoomed` when
 relevant). The `[cancel]` row is dim italic, so it reads as an action
 instead of a target.
 
+`NO_COLOR` and `TERM=dumb` append `--no-color` after every other option, so
+the plain rendering wins on terminals and themes that ask for it; states
+still read through the glyph and bold vocabulary, never colour alone.
+Preview fields cut long text at a width and mark the cut with an ellipsis,
+so a truncated row never passes for a whole one.
+
 ### Sharing one set of options with your shell
 
 The cleanest setup is to configure `fzf` once and let the pickers inherit it.

@@ -104,6 +104,12 @@ if [ -n "$registry_lines" ]; then
     lines+="$registry_lines"
 fi
 
+if [ -z "$lines" ]; then
+    tmux display-message $TMUX_FZF_CLIENT_ARG \
+        'tmux-fzf: no agent work and no background tasks yet' 2>/dev/null
+    exit 0
+fi
+
 ftr="$("$mru" footer tasks)"
 pick=$(printf '%s\n' "$lines" |
     "$mru" suggest tasks |

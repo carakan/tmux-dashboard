@@ -112,7 +112,7 @@ picker_lines() {
     local name preview body
     for name in $(ordered_saved); do
         body="$(saved_file "$name")"
-        preview="$(head -1 "$body" | cut -c1-60)"
+        preview="$(tmux_fzf_trunc 60 "$(head -1 "$body")")"
         printf '%s%s%s%s%s\n' s "$sep" "$name" "$sep" "$preview"
     done
     # the newest sends first: the log is newest-last, so read it backwards
@@ -121,7 +121,7 @@ picker_lines() {
         local target bp
         awk '{ a[NR] = $0 } END { for (i = NR; i >= 1; i--) print a[i] }' "$hist" |
             head -n 10 | while IFS="$sep" read -r _ name target bp; do
-                preview="$(head -1 "$bp" 2>/dev/null | cut -c1-44)"
+                preview="$(tmux_fzf_trunc 44 "$(head -1 "$bp" 2>/dev/null)")"
                 printf '%s%s%s%s%s%s%s%s%s\n' \
                     h "$sep" "$name" "$sep" "to $target: $preview" "$sep" "$target" "$sep" "$bp"
             done
@@ -155,7 +155,7 @@ case "${1:-}" in
     list)
         for name in $(saved_names); do
             body="$(saved_file "$name")"
-            printf '%s%s%s\n' "$name" "$sep" "$(head -1 "$body" | cut -c1-60)"
+            printf '%s%s%s\n' "$name" "$sep" "$(tmux_fzf_trunc 60 "$(head -1 "$body")")"
         done
         ;;
     send)
