@@ -37,12 +37,17 @@ fi
 # (position, size, :follow) is plain fzf styling and lives in the
 # FZF_DEFAULT_OPTS prepend below, where your own --preview-window wins.
 TMUX_FZF_PREVIEW="${TMUX_FZF_PREVIEW:-1}"
+# The fullscreen previewer is not fzf's split preview window: alt-v opens
+# scripts/.preview-watch in its own tmux popup, which works on compact clients
+# too, where the split is off. The bind therefore stays in the option arrays
+# even when TMUX_FZF_PREVIEW=0 — only the --preview split goes away with it.
+TMUX_FZF_PREVIEW_BIND_OPTIONS=(--bind "alt-v:execute-silent($current_dir/.preview-full {})")
 if [ "$TMUX_FZF_PREVIEW" == 1 ]; then
-  TMUX_FZF_PREVIEW_OPTIONS=(--preview "$current_dir/.preview {}")
-  TMUX_FZF_PREVIEW_SESSION_OPTIONS=(--preview "$current_dir/.preview-session {}")
+  TMUX_FZF_PREVIEW_OPTIONS=(--preview "$current_dir/.preview {}" "${TMUX_FZF_PREVIEW_BIND_OPTIONS[@]}")
+  TMUX_FZF_PREVIEW_SESSION_OPTIONS=(--preview "$current_dir/.preview-session {}" "${TMUX_FZF_PREVIEW_BIND_OPTIONS[@]}")
 else
-  TMUX_FZF_PREVIEW_OPTIONS=()
-  TMUX_FZF_PREVIEW_SESSION_OPTIONS=()
+  TMUX_FZF_PREVIEW_OPTIONS=("${TMUX_FZF_PREVIEW_BIND_OPTIONS[@]}")
+  TMUX_FZF_PREVIEW_SESSION_OPTIONS=("${TMUX_FZF_PREVIEW_BIND_OPTIONS[@]}")
 fi
 
 # Popup geometry and multi-select: the plugin's defaults. They are PREPENDED
@@ -87,11 +92,12 @@ if [ "$TMUX_FZF_PREVIEW" == 1 ]; then
   plugin_opts="$plugin_opts --preview-window :follow"
   if [ "$compact_client" != "1" ]; then
     # The preview window is fzf's split of the popup, not the whole popup:
-    # the fold width the previewer wraps the capture to is a conservative
-    # slice of the client, so long lines fold inside the window instead of
-    # clipping at its edge. A user's own --preview-window size may differ;
-    # wrapping narrower than the window is the safe direction.
-    export TMUX_FZF_PREVIEW_WIDTH=$(( ${TMUX_FZF_CLIENT_WIDTH:-120} * 40 / 100 ))
+    # the popup is TMUX_FZF_POPUP_WIDTH% of the client and fzf's default split
+    # gives the preview half of it, so the fold width is 62% * 50% of the
+    # client — wider than the window and every wrapped line clips at its edge.
+    # A user's own --preview-window size may differ; wrapping narrower than
+    # the window is the safe direction.
+    export TMUX_FZF_PREVIEW_WIDTH=$(( ${TMUX_FZF_CLIENT_WIDTH:-120} * 31 / 100 ))
   fi
 fi
 export FZF_DEFAULT_OPTS="$plugin_opts${FZF_DEFAULT_OPTS:+ ${FZF_DEFAULT_OPTS}}${plugin_opts_tail:+ $plugin_opts_tail}"

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Fullscreen preview bridge: the picker's alt-v binding runs this per keypress
+# with the selected line as $1. It records the selection (target + the picker's
+# pid) in a shared file and, when no watcher owns it yet, launches
+# scripts/.preview-watch in a fullscreen tmux popup. The watcher re-reads the
+# file every tick, so a later alt-v retargets the same popup, the pane keeps
+# rendering live inside it, and the popup closes on q/Esc, when the file goes
+# away, or when the picker exits.
+#
+# The target extraction is the one scripts/.preview does: tree lines carry the
+# jump target as field 1 before the unit separator, everything else keeps the
+# historical "S:W.P: display" shape, cut at the first ": ".
+sep=$'\x1f'
+if [[ "$1" == *"$sep"* ]]; then
+    target="${1%%"$sep"*}"
+else
+    target="${1%%: *}"
+fi
+[ "$target" == '[cancel]' ] || [ "$target" == '[current]' ] && exit 0
+
+CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+sel="${TMPDIR:-/tmp}/tmux-fzf-preview.${USER:-$(id -u)}"
+lock="$sel.lock"
+
+# The picker's pid, so the watcher can close itself when the picker exits:
+# walk the parent chain from here (fzf spawns the command through a shell) to
+# the fzf process. No fzf in the chain (a direct call from a test, say) leaves
+# the pid empty and the watcher only closes on q/Esc or a missing file.
+pid=""
+walk=$$
+steps=0
+while [ "$steps" -lt 12 ]; do
+    steps=$((steps + 1))
+    walk="$(command ps -o ppid= -p "$walk" 2>/dev/null | tr -d ' ')"
+    [ -n "$walk" ] && [ "$walk" -gt 1 ] 2>/dev/null || break
+    comm="$(command ps -o comm= -p "$walk" 2>/dev/null | tr -d ' ')"
+    case "$comm" in *fzf*) pid=$walk; break ;; esac
+done
+
+printf '%s\t%s\n' "$target" "$pid" > "$sel"
+if [ -f "$lock" ]; then
+    wpid="$(< "$lock")"
+    # a live watcher already owns the popup: retargeting is enough
+    kill -0 "$wpid" 2>/dev/null && exit 0
+fi
+
+# The popup covers the client with a thin margin; the watcher folds the capture
+# to what fits inside it, so no line clips at the popup edge.
+TMUX_FZF_PREVIEW_WIDTH=$(( ${TMUX_FZF_CLIENT_WIDTH:-120} * 96 / 100 - 2 )) \
+    setsid tmux display-popup -E -w 96% -h 92% \
+    bash "$CURRENT_DIR/.preview-watch" "$sel" </dev/null >/dev/null 2>&1 &
+exit 0

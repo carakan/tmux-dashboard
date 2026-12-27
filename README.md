@@ -358,6 +358,16 @@ so the plugin cannot turn a binding off once it is inherited.
 
 The preview **content** is plugin functionality: `scripts/.preview` renders a pane, `scripts/.preview-session` renders a session. When the board binary is built, the capture is folded by it to the preview window width (`TMUX_FZF_PREVIEW_WIDTH`, derived by `scripts/.envs` from the client geometry): long lines fold at word boundaries, overlong words hard-split, and SGR colors carry across the break, so nothing clips at the window edge. `TMUX_FZF_PREVIEW=0` removes the preview command from every picker; `TMUX_FZF_NO_RUST=1` puts the preview back on the raw capture.
 
+A **fullscreen previewer** sits next to the split: `alt-v` in the pane or
+session pickers opens `scripts/.preview-watch` in its own tmux popup (96% of
+the client, centered) and renders the selected pane's capture in it, live.
+The popup follows later `alt-v` presses — the watcher re-reads the selection,
+so a second press retargets the same popup instead of stacking another — and
+closes on `q`/`Esc` or when the picker exits. This is the preview for compact
+clients, where the split is off for lack of room: the `alt-v` binding stays in
+the picker's options even with `TMUX_FZF_PREVIEW=0`, and the popup's own
+geometry needs the list's width back, which a split never gives.
+
 The preview **window** is plain `fzf` styling and follows the same rule as everything fzf-native: the plugin only provides a default, prepended to `FZF_DEFAULT_OPTS` —
 
 ```

@@ -113,6 +113,7 @@ else
         [[ -n "$legend" ]] && tree_header="$tree_header"$'\n'"$legend"
         [[ "$action" == "switch" ]] \
             && tree_header="$tree_header"$'\n'"$(printf '\e[2mctrl-x: filter by agent state\e[0m')"
+        tree_header="$tree_header"$'\n'"$(printf '\e[2malt-v: fullscreen preview\e[0m')"
 
         # The pane you came from — the most recently used pane that is not the
         # current one — is marked in the tree; the picker opens with the

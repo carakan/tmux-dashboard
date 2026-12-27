@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Watcher: renders the selected pane inside a fullscreen tmux popup and keeps
+# it live. Launched detached by scripts/.preview-full; reads the selection file
+# (target<TAB>picker-pid) every tick, so a later alt-v press retargets this
+# popup instead of stacking a second one. Closes on q/Esc, when the selection
+# file goes away, or when the picker pid dies.
+#
+# The capture goes through the rust board when it is built — it folds long
+# lines to TMUX_FZF_PREVIEW_WIDTH (the popup's inner width, set by the bridge)
+# with SGR colors carried across the break — and through a raw capture-pane
+# otherwise; the popup wraps overlong lines on its own either way.
+sel_file="$1"
+[ -n "$sel_file" ] || exit 2
+# TMUX_FZF_WATCH_DEBUG=1: every exit says why on stderr
+why() { [ -n "${TMUX_FZF_WATCH_DEBUG:-}" ] && printf 'watch-exit: %s\n' "$1" >&2; }
+CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+lock="$sel_file.lock"
+bin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
+
+echo $$ > "$lock"
+trap 'rm -f "$lock"' EXIT
+
+esc=$'\x1b'
+while :; do
+    IFS=$'\t' read -r target pid < "$sel_file" 2>/dev/null || { why "read $sel_file"; exit 0; }
+    [ -n "$target" ] || { why "empty target"; exit 0; }
+    if [ -n "$pid" ]; then
+        kill -0 "$pid" 2>/dev/null || { why "dead pid $pid"; exit 0; }
+    fi
+    printf '\e[H\e[2J'
+    if [ "${TMUX_FZF_NO_RUST:-0}" != 1 ] && [ -x "$bin" ]; then
+        "$bin" preview "$target"
+    else
+        tmux capture-pane -ep -t "$target"
+    fi
+    IFS= read -r -t 0.4 -N 1 key
+    case "$key" in q|Q|"$esc") why "key $key"; exit 0 ;; esac
+    # no stdin tty means no key can ever close this popup (a detached launch,
+    # a test): render once more and stop instead of spinning on a closed stdin
+    [ -t 0 ] || { why "stdin not a tty"; exit 0; }
+done
