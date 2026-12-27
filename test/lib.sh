@@ -28,8 +28,8 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           TMUX_FZF_SESSION_FORMAT TMUX_FZF_WINDOW_FILTER TMUX_FZF_PREVIEW \
           TMUX_FZF_PREVIEW_FOLLOW TMUX_FZF_CLIENT TMUX_FZF_CLIENT_WIDTH \
           TMUX_FZF_CLIENT_HEIGHT TMUX_FZF_MENU TMUX_FZF_SWITCH_CURRENT \
-          TMUX_FZF_ORDER FZF_DEFAULT_OPTS \
-          STUB_TMUX_LOG STUB_PANE_ID STUB_LAST STUB_CURRENT \
+          TMUX_FZF_ORDER FZF_DEFAULT_OPTS FZF_QUERY \
+          STUB_TMUX_LOG STUB_PANE_ID STUB_LAST STUB_CURRENT STUB_PANES_DIR \
           STUB_FZF_PICK_GREP STUB_FZF_PICK1 STUB_FZF_PICK2 STUB_FZF_VERSION \
           STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_SESSION_NAME \
           STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH; do
@@ -68,6 +68,17 @@ case "\$1" in
       case "\$*" in
         *"{last}"*) echo "\${STUB_LAST:-%2}" ;;
         *)
+          # Additive search fixture: STUB_PANES_DIR also serves the search
+          # picker's per-pane metadata — "<id>.meta" is the pane's
+          # "target<US>command", printed verbatim for display-message -p -t
+          # <id>. Unset, the format cases below answer as before.
+          if [ -n "\${STUB_PANES_DIR:-}" ]; then
+              meta_pane=\$(printf '%s' "\$*" | sed -n 's/.*-t \([^ ]*\).*/\1/p')
+              if [ -f "\$STUB_PANES_DIR/\$meta_pane.meta" ]; then
+                  cat "\$STUB_PANES_DIR/\$meta_pane.meta"
+                  exit 0
+              fi
+          fi
           case "\$*" in
             *zoomed_flag*) echo 0 ;;
             *'#{pane_in_mode}'*) echo 0 ;;
@@ -98,6 +109,16 @@ case "\$1" in
           printf '%%4%sops:0.0%sops%s0%sw0%sclaude%s0%sclaude · ~/ops [80x24]%s~/ops%s5016\n' "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep" "\$sep"
       fi ;;
   capture-pane)
+      # Additive search fixture: STUB_PANES_DIR holds per-pane fixture files
+      # — "<id>.txt" is the pane's scrollback. A case for the search picker
+      # sets it; unset, the built-in captures below answer as before.
+      if [ -n "\${STUB_PANES_DIR:-}" ]; then
+          cap_pane=\$(printf '%s' "\$*" | sed -n 's/.*-t \([^ ]*\).*/\1/p')
+          if [ -f "\$STUB_PANES_DIR/\$cap_pane.txt" ]; then
+              cat "\$STUB_PANES_DIR/\$cap_pane.txt"
+              exit 0
+          fi
+      fi
       case "\$*" in
         # %3's spinner rotates on every capture, so a re-sample sees motion;
         # %4's is frozen: a remnant of a turn that already finished
@@ -135,6 +156,14 @@ STUB
     # has a child that must NOT be listed
     cat > "$STUB_BIN/ps" <<'PSTUB'
 #!/usr/bin/env bash
+# -o time= serves cumulative CPU times from one env knob so the stuck-state
+# checks can hold a process tree still or move it between renders
+if [ "${1:-}" = "-o" ] && [ "${2:-}" = "time=" ]; then
+    shift 2
+    [ "${1:-}" = "-p" ] && shift
+    for p in "$@"; do printf '%s\n' "${STUB_PS_CPU:-0:00.00}"; done
+    exit 0
+fi
 printf '  5015  4800 S node /usr/local/bin/claude --resume\n'
 printf '  5016  4802 S claude --resume\n'
 printf '  5014  4801 S claude --resume\n'

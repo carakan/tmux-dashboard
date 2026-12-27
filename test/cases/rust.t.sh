@@ -88,8 +88,8 @@ agents="$(scripts/.pane-render agents 2>/dev/null || true)"
 printf '%s\n' "$agents" > "$SANDBOX/agents.snapshot"
 export TMUX_FZF_AGENTS_SNAPSHOT="$SANDBOX/agents.snapshot"
 exp="$(printf '%s' "$agents" | awk -F'\x1f' '
-    $5 == "running" { r++ } $5 == "ask" { a++ } $5 == "idle" { i++ }
-    END { printf "%d running  %d asking  %d idle", r, a, i }')"
+    $5 == "stuck" { s++ } $5 == "running" { r++ } $5 == "ask" { a++ } $5 == "idle" { i++ }
+    END { printf "%d stuck  %d running  %d asking  %d idle", s, r, a, i }')"
 got="$("$bin" status 2>/dev/null | head -1)"
 unset TMUX_FZF_AGENTS_SNAPSHOT
 assert_eq "status summary counts the contract" "$exp" "$got"

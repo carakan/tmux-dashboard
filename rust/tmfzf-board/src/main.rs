@@ -357,6 +357,87 @@ fn tmux_cmd(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Cumulative CPU seconds of one `ps -o time=` line: "mm:ss.cc" or
+/// "d-hh:mm:ss"; a day prefix folds into seconds.
+fn parse_cpu_time(s: &str) -> f64 {
+    let s = s.trim();
+    let (days, rest) = match s.find('-') {
+        Some(i) if i > 0 && s[..i].chars().all(|c| c.is_ascii_digit()) => {
+            (s[..i].parse::<f64>().unwrap_or(0.0), &s[i + 1..])
+        }
+        _ => (0.0, s),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let secs = match parts.len() {
+        3 => parts[0].parse::<f64>().unwrap_or(0.0) * 3600.0
+            + parts[1].parse::<f64>().unwrap_or(0.0) * 60.0
+            + parts[2].parse::<f64>().unwrap_or(0.0),
+        2 => parts[0].parse::<f64>().unwrap_or(0.0) * 60.0 + parts[1].parse::<f64>().unwrap_or(0.0),
+        _ => rest.parse::<f64>().unwrap_or(0.0),
+    };
+    days * 86400.0 + secs
+}
+
+/// Cumulative CPU seconds of the agent and its direct children, summed the
+/// way the bash half sums it: one float total, truncated once at the end.
+fn cpu_seconds(pids: &[String]) -> Option<i64> {
+    let out = std::process::Command::new("ps")
+        .arg("-o")
+        .arg("time=")
+        .arg("-p")
+        .args(pids)
+        .output()
+        .ok()?;
+    let mut total = 0.0f64;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        total += parse_cpu_time(line);
+    }
+    Some(total as i64)
+}
+
+/// True while the agent's cumulative CPU time has not moved for `thr`
+/// seconds: a rotating spinner only means progress while the process behind
+/// it burns CPU. Two samples in a persistent cache decide it — the first
+/// render plants one, every later render compares. Mirrors cpu_idle_long in
+/// the bash half: same cache file, same format, same decision.
+fn cpu_idle_long(pid: &str, thr: u64, now: u64, kids: Option<&Vec<String>>, stuck_dir: &std::path::Path) -> bool {
+    let f = stuck_dir.join(pid);
+    if std::env::var("TMUX_FZF_DBG_STUCK").is_ok() {
+        eprintln!("DBG rust cpu_idle_long enter pid={pid} thr={thr} now={now} f={:?}", f);
+    }
+    let mut pids = vec![pid.to_string()];
+    if let Some(k) = kids {
+        pids.extend(k.iter().cloned());
+    }
+    let cur = match cpu_seconds(&pids) {
+        Some(v) => v,
+        None => {
+            let _ = std::fs::remove_file(&f);
+            return false;
+        }
+    };
+    if let Ok(prev) = std::fs::read_to_string(&f) {
+        let mut it = prev.split('\t');
+        let pc = it.next().unwrap_or("").trim();
+        let pt: u64 = it.next().unwrap_or("").trim().parse().unwrap_or(u64::MAX);
+        if std::env::var("TMUX_FZF_DBG_STUCK").is_ok() {
+            eprintln!("DBG rust pid={pid} cur={cur} pc={pc} pt={pt} now={now} thr={thr}");
+        }
+        if pc == cur.to_string() && pt <= now.saturating_sub(thr) {
+            return true;
+        }
+    }
+    let _ = std::fs::create_dir_all(&stuck_dir);
+    let _ = std::fs::write(&f, format!("{cur}\t{now}\n"));
+    if std::env::var("TMUX_FZF_DBG_STUCK").is_ok() {
+        eprintln!("DBG rust cpu_idle_long planted pid={pid} cur={cur}");
+    }
+    false
+}
+
 fn now_epoch() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -461,12 +542,16 @@ fn print_snapshot() -> io::Result<()> {
     };
     let mut agent_rows: Vec<String> = Vec::new();
     let mut agent_roots: std::collections::HashSet<String> = Default::default();
+    // root -> agent pid, so the stuck check can ask the process tree whether
+    // a rotating spinner is actually backed by CPU
+    let mut agent_pids: std::collections::HashMap<String, String> = Default::default();
     for row in &rows {
         if row.len() < 10 {
             continue;
         }
         if let Some((pid, name)) = subtree_agent(&row[9], &ps) {
             agent_roots.insert(row[9].clone());
+            agent_pids.insert(row[9].clone(), pid.clone());
             agent_rows.push(format!("{}{}{}{}{}", row[9], sep, pid, sep, name));
         }
     }
@@ -578,6 +663,27 @@ fn print_snapshot() -> io::Result<()> {
                             state = "done".into();
                         } else if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
                             state = "running".into();
+                            // A rotating spinner only means progress while
+                            // the agent's process burns CPU: a hung tool
+                            // call keeps the TUI animating over an idle tree
+                            if std::env::var("TMUX_FZF_DBG_STUCK").is_ok() {
+                                eprintln!("DBG rust busy row={:?} apids={:?}", row[9], agent_pids);
+                            }
+                            if let Some(apid) = agent_pids.get(&row[9]) {
+                                let thr: u64 = std::env::var("TMUX_FZF_STUCK_SECS")
+                                    .ok()
+                                    .and_then(|v| v.parse().ok())
+                                    .unwrap_or(600);
+                                if cpu_idle_long(
+                                    apid,
+                                    thr,
+                                    tas_now,
+                                    ps.children.get(apid),
+                                    &cache_home().join("tmux-fzf").join("stuck"),
+                                ) {
+                                    state = "stuck".into();
+                                }
+                            }
                         } else {
                             state = "done".into();
                         }
@@ -1116,12 +1222,13 @@ fn plugin_dir() -> String {
     std::env::var("TMUX_FZF_DIR").unwrap_or_else(|_| format!("{home}/.tmux/plugins/tmux-fzf"))
 }
 
-fn counts(agents: &[Agent]) -> [usize; 3] {
-    agents.iter().fold([0usize; 3], |mut c, a| {
+fn counts(agents: &[Agent]) -> [usize; 4] {
+    agents.iter().fold([0usize; 4], |mut c, a| {
         match a.state.as_str() {
-            "running" => c[0] += 1,
-            "ask" => c[1] += 1,
-            "idle" => c[2] += 1,
+            "stuck" => c[0] += 1,
+            "running" => c[1] += 1,
+            "ask" => c[2] += 1,
+            "idle" => c[3] += 1,
             _ => {}
         }
         c
@@ -1135,6 +1242,10 @@ fn state_style(state: &str, tick: u64) -> (String, Style) {
         "running" => (
             SPIN[(tick as usize) % SPIN.len()].to_string(),
             Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
+        "stuck" => (
+            "\u{26a0}".into(),
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ),
         "ask" => {
             let lit = (tick / 4) % 2 == 0;
@@ -1346,23 +1457,25 @@ fn env_glyph(state: &str, dflt: &str) -> String {
 
 fn print_segment() -> io::Result<()> {
     let agents = fetch().unwrap_or_default();
-    let mut n: [usize; 7] = [0; 7];
+    let mut n: [usize; 8] = [0; 8];
     for a in &agents {
         match a.state.as_str() {
-            "running" => n[0] += 1,
-            "done" => n[1] += 1,
-            "idle" => n[2] += 1,
-            "ask" => n[3] += 1,
-            "wait" => n[4] += 1,
-            "parked" => n[5] += 1,
-            "dead" => n[6] += 1,
+            "stuck" => n[0] += 1,
+            "ask" => n[1] += 1,
+            "running" => n[2] += 1,
+            "done" => n[3] += 1,
+            "idle" => n[4] += 1,
+            "wait" => n[5] += 1,
+            "parked" => n[6] += 1,
+            "dead" => n[7] += 1,
             _ => {}
         }
     }
-    const STATES: [&str; 7] = ["RUNNING", "DONE", "IDLE", "ASK", "WAIT", "PARKED", "DEAD"];
-    const DFLTC: [&str; 7] = ["1;33", "1;32", "32", "1;31", "36", "2", "2;31"];
+    // attention first: stuck and ask lead the segment
+    const STATES: [&str; 8] = ["STUCK", "ASK", "RUNNING", "DONE", "IDLE", "WAIT", "PARKED", "DEAD"];
+    const DFLTC: [&str; 8] = ["1;31", "1;31", "1;33", "1;32", "32", "36", "2", "2;31"];
     // G_RUN empty means "the live spinner frame", which the segment pins to ⣽.
-    const DFLTG: [&str; 7] = ["\u{28fd}", "✓", "○", "\u{1f514}", "⏳", "⏸", "✝"];
+    const DFLTG: [&str; 8] = ["\u{26a0}", "\u{1f514}", "\u{28fd}", "✓", "○", "⏳", "⏸", "✝"];
     let mut out = String::new();
     let pulse = seg_spin_parity();
     for (i, st) in STATES.iter().enumerate() {
@@ -1370,10 +1483,10 @@ fn print_segment() -> io::Result<()> {
             continue;
         }
         let glyph = env_glyph(st, DFLTG[i]);
-        let glyph = if i == 0 && glyph.is_empty() { "\u{28fd}".to_string() } else { glyph };
+        let glyph = if i == 2 && glyph.is_empty() { "\u{28fd}".to_string() } else { glyph };
         // the attention state pulses: bold on one pulse, dim on the next,
         // so the bell on the status bar never sits there lit forever
-        let color = if i == 3 && pulse == 1 { "2;31" } else { DFLTC[i] };
+        let color = if i == 1 && pulse == 1 { "2;31" } else { DFLTC[i] };
         out.push_str(&env_style(st, color));
         out.push_str(&glyph);
         out.push(' ');
@@ -1638,7 +1751,7 @@ fn pct_style(pct: u64) -> Style {
 fn print_status() -> io::Result<()> {
     let agents = fetch().unwrap_or_default();
     let c = counts(&agents);
-    println!("{} running  {} asking  {} idle", c[0], c[1], c[2]);
+    println!("{} stuck  {} running  {} asking  {} idle", c[0], c[1], c[2], c[3]);
     for a in &agents {
         println!("{} {} {} {}", a.target, a.kind, a.state, a.path);
     }
@@ -2143,8 +2256,8 @@ fn main() -> io::Result<()> {
     let mut hist_run: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
     let mut hist_ask: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
     let c0 = counts(&agents);
-    hist_run.push_back(c0[0] as u64);
-    hist_ask.push_back(c0[1] as u64);
+    hist_run.push_back(c0[1] as u64);
+    hist_ask.push_back(c0[2] as u64);
 
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -2250,8 +2363,8 @@ fn main() -> io::Result<()> {
                     agents = fresh;
                 }
                 let c = counts(&agents);
-                hist_run.push_back(c[0] as u64);
-                hist_ask.push_back(c[1] as u64);
+                hist_run.push_back(c[1] as u64);
+                hist_ask.push_back(c[2] as u64);
                 while hist_run.len() > 60 {
                     hist_run.pop_front();
                 }
@@ -2472,6 +2585,32 @@ mod tests {
         assert_eq!(json_str(&c[0], "kind").as_deref(), Some("session"));
         assert_eq!(json_num(&c[1], "percent").as_deref(), Some("20.5"));
         assert_eq!(json_str(&c[1], "resets_at"), None);
+    }
+
+    #[test]
+    fn cpu_time_parses_mm_ss_and_day_prefixes() {
+        assert!((parse_cpu_time("0:05.23") - 5.23).abs() < 1e-9);
+        assert!((parse_cpu_time("1:02:03") - 3723.0).abs() < 1e-9);
+        assert!((parse_cpu_time("2-03:04:05") - (2.0 * 86400.0 + 11045.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cpu_idle_long_needs_two_samples_and_a_still_tree() {
+        // a sleeping child burns no CPU: the first call plants the sample,
+        // the second sees an unchanged cumulative time past the threshold
+        let sleep = std::process::Command::new("sleep")
+            .arg("30")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = sleep.id().to_string();
+        let kids: Vec<String> = Vec::new();
+        // an own directory: XDG_CACHE_HOME is set_var'd by another test, and
+        // unsafe set_var is not thread-safe against concurrent env reads
+        let dir = std::env::temp_dir().join(format!("tmfzf-stuck-test.{}", std::process::id()));
+        assert!(!cpu_idle_long(&pid, 0, 1000, Some(&kids), &dir));
+        assert!(cpu_idle_long(&pid, 0, 1001, Some(&kids), &dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -539,6 +539,29 @@ echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
 [[ -s "$STUB_TMUX_LOG" ]] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale cache recomputes"; } \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale cache was served from cache"; }
+
+# stuck: a rotating spinner over a process tree that burns no CPU demotes to
+# the stuck glyph once the threshold is past; moving CPU keeps it running.
+# A fresh stub with its own dump: the stub above points at fzf-dump-2, and
+# the tree cache must be forced stale between renders or the second render
+# is served from cache and never re-judges.
+rm -f "$XDG_CACHE_HOME/tmux-fzf/stuck/"* 2>/dev/null
+stub_fzf_pick "$SANDBOX/fzf-dump-stuck" 5
+echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
+STUB_PS_CPU="0:00.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
+STUB_PS_CPU="0:00.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-stuck" | sed 1d)
+assert_contains "idle CPU demotes a rotating spinner to stuck" "⚠" "$STDIN"
+rm -f "$XDG_CACHE_HOME/tmux-fzf/stuck/"* 2>/dev/null
+echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
+STUB_PS_CPU="0:05.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
+STUB_PS_CPU="0:09.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-stuck" | sed 1d)
+[[ "$STDIN" != *⚠* ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   moving CPU keeps the spinner running"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL moving CPU must keep the spinner running"; }
 unset STUB_TMUX_LOG TMUX_FZF_PANE_CACHE
 
 finish "pane.t.sh"

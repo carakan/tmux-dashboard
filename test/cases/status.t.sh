@@ -77,4 +77,25 @@ else
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the bell does not pulse"
 fi
 
+# --- stuck: idle CPU over a rotating spinner leads the segment; moving CPU
+# clears it. Two renders: the first plants the CPU sample, the second judges.
+# The sidecars above must go: a fresh sidecar outranks the capture, and the
+# stuck check only judges what the capture sees.
+rm -rf "$TAS"
+rm -f "$XDG_CACHE_HOME/tmux-fzf/stuck/"* 2>/dev/null
+"$REPO_ROOT/scripts/.status" >/dev/null 2>&1
+out=$(STUB_PS_CPU="0:00.00" TMUX_FZF_STUCK_SECS=0 "$REPO_ROOT/scripts/.status")
+plain=$(printf '%s' "$out" | sed 's/\x1b\[[0-9;]*m//g')
+assert_contains "stuck counts on the segment" "⚠ 1" "$plain"
+[[ "${plain%%✓*}" == *"⚠"* ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   stuck leads the segment"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL stuck must lead the segment"; }
+rm -f "$XDG_CACHE_HOME/tmux-fzf/stuck/"* 2>/dev/null
+STUB_PS_CPU="0:05.00" TMUX_FZF_STUCK_SECS=0 "$REPO_ROOT/scripts/.status" >/dev/null 2>&1
+out=$(STUB_PS_CPU="0:09.00" TMUX_FZF_STUCK_SECS=0 "$REPO_ROOT/scripts/.status")
+plain=$(printf '%s' "$out" | sed 's/\x1b\[[0-9;]*m//g')
+[[ "$plain" != *⚠* ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   moving CPU clears stuck"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL moving CPU must clear stuck"; }
+
 finish "status.t.sh"
