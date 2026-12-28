@@ -188,7 +188,12 @@ ps_tmp=""
 # The busy vocabulary for the capture-pane heuristic: spinner frames and the
 # phrases agents print while working, as one ERE. Used unquoted in [[ =~ ]]
 # so the spaces inside "esc to interrupt" survive as regex text.
-busy_re='⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⣿|⣯|⣷|⣟|✢|✳|✶|✻|✽|✦|esc to interrupt|Thinking'
+# Braille frames cover the common spinner sets: dots (⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏),
+# dots2 (⣾⣽⣻⢿⡿⣟⣯⣷), dots3 (⠚⠞⠖⠲⠳⠓), the plugin's own spinner
+# frames (⣽⣾⣻⣟⣏⣧⣦⣤) and omp's 8-frame set (⠇⠋⠙⠸⡆⢰⣄⣠). A pane
+# whose footer shows a frame the vocabulary misses reads as not running for
+# the half of the cycle those frames spend on screen (4 of omp's 8).
+busy_re='⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⠚|⠞|⠖|⠲|⠳|⠓|⣾|⣽|⣻|⣿|⣯|⣷|⣟|⢿|⡿|⣏|⣧|⣦|⣤|⡆|⢰|⣄|⣠|✢|✳|✶|✻|✽|✦|esc to interrupt|Thinking'
 
 # The ask vocabulary for the capture heuristic: the questions agents print
 # while waiting for an answer, as one ERE. The question scrolls out of the

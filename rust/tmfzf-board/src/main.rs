@@ -189,11 +189,17 @@ const AGENT_NAMES: [&str; 13] = [
     "qwen", "droid", "omp", "pi",
 ];
 const LAUNCHERS: [&str; 4] = ["env", "command", "exec", "nohup"];
-const BUSY_MARKS: [&str; 25] = [
+const BUSY_MARKS: [&str; 41] = [
+    // dots / dots2 / dots3, the plugin's own spinner frames, omp's 8-frame
+    // set (the four frames after \u{2838} were missing and made an omp turn
+    // read as not running for most of the cycle), stars, and the phrases
     "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
     "\u{2807}", "\u{280f}", "\u{28fe}", "\u{28fd}", "\u{28fb}", "\u{28ff}", "\u{28ef}", "\u{28f7}",
     "\u{28df}", "\u{2722}", "\u{2733}", "\u{2736}", "\u{273b}", "\u{273d}", "\u{2726}",
     "esc to interrupt", "Thinking",
+    "\u{281a}", "\u{281e}", "\u{2816}", "\u{2832}", "\u{2833}", "\u{2813}",
+    "\u{28bf}", "\u{287f}", "\u{28cf}", "\u{28e7}", "\u{28e6}", "\u{28e4}",
+    "\u{2846}", "\u{28b0}", "\u{28c4}", "\u{28e0}",
 ];
 /// The questions agents print while waiting for an answer. The question
 /// scrolls out of the pane once it is answered, so this self-refreshes
@@ -2686,6 +2692,18 @@ mod tests {
         assert_eq!(env_style("READY", "32"), "\u{1b}[32m");
         unsafe { std::env::remove_var("TMUX_FZF_COLOR_READY") };
         assert_eq!(env_style("READY", "32"), "\u{1b}[32m");
+    }
+
+    #[test]
+    fn busy_marks_cover_the_common_spinner_sets() {
+        // omp's 8-frame braille cycle and the plugin's own spinner frames
+        for ch in "⠇⠋⠙⠸⡆⢰⣄⣠⣽⣾⣻⣟⣏⣧⣦⣤⢿⡿⠚⠞⠖⠲⠳⠓".chars() {
+            let s = ch.to_string();
+            assert!(
+                BUSY_MARKS.iter().any(|m| m.contains(&s)),
+                "spinner frame {ch} missing from BUSY_MARKS"
+            );
+        }
     }
 
     #[test]
