@@ -7,8 +7,8 @@
 #
 #   set -g status-right '#($TMUX_FZF_DIR/scripts/.status) %H:%M'
 #
-# States: ⣽ running, ✓ done (a finished turn not yet looked at), ○ idle,
-# ❓ ask, ⏳ wait, ⏸ parked, ✝ dead. Read-only; no variables change it.
+# States: ⚠ stuck, 🔔 ask, ⣽ running, ✓ done (a finished turn not yet looked
+# at), ○ idle, ⏳ wait, ⏸ parked, ✝ dead. Read-only; no variables change it.
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The Rust status segment (rust/tmfzf-board) replaces the awk renderer when it
 # has been built; the awk path stays as the fallback for unbuilt installs.

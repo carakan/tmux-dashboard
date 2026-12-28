@@ -163,10 +163,19 @@ awk_prelude='
             gdir[substr(GB[ig], 1, p - 1)] = substr(GB[ig], p + q + 1) + 0
         }
         if (mru_file != "") {
-            while ((getline pid < mru_file) > 0)
-                if (!(pid in seen)) { seen[pid] = 1; seq[++k] = pid }
+            # The log is append-only, newest last: read it in, then walk it
+            # backwards so the newest occurrence of a pane id is its rank.
+            # The log holds duplicates between picker opens (prune only
+            # dedupes when the picker starts), so ranking by first appearance
+            # would freeze a pane at its oldest position forever.
+            while ((getline pid < mru_file) > 0) mru_lines[++nmru] = pid
             close(mru_file)
-            for (ir = k; ir >= 1; ir--) rank[seq[ir]] = k - ir + 1
+            for (ir = nmru; ir >= 1; ir--) {
+                pid = mru_lines[ir]
+                if (pid == "" || (pid in seen)) continue
+                seen[pid] = 1
+                rank[pid] = ++nrank
+            }
         }
     }'
 
@@ -760,8 +769,16 @@ render_tree() {
         r = (id in rank) ? rank[id] : 1000000 + ++fresh
         st = (id in stat) ? stat[id] : ""
         wk = ses SUBSEP widx
-        if (!(ses in srank) || r < srank[ses]) { srank[ses] = r; star[ses] = tgt }
-        if (!(wk in wrank) || r < wrank[wk]) { wrank[wk] = r; wtar[wk] = tgt; wnum[wk] = widx }
+        is_cur = (excl_current && tgt == cur)
+        # Ordering follows every pane, the current one included, so its
+        # window and session keep their recency position. The jump target of
+        # a session or window line, though, must be a pickable pane: when the
+        # current pane is the most recent one, the line of that group must
+        # still land on the most recent pane you can actually switch to.
+        if (!(ses in srank) || r < srank[ses]) srank[ses] = r
+        if (!is_cur && (!(ses in starr) || r < starr[ses])) { starr[ses] = r; star[ses] = tgt }
+        if (!(wk in wrank) || r < wrank[wk]) { wrank[wk] = r; wnum[wk] = widx }
+        if (!is_cur && (!(wk in wtarr) || r < wtarr[wk])) { wtarr[wk] = r; wtar[wk] = tgt }
         wn[wk] = wnm
         if (st == "running") cnt[ses, "r"]++
         else if (st == "stuck") cnt[ses, "w"]++
@@ -769,6 +786,8 @@ render_tree() {
         else if (st == "idle") cnt[ses, "i"]++
         else if (st == "dead") cnt[ses, "d"]++
         else if (st == "ask") cnt[ses, "a"]++
+        else if (st == "wait") cnt[ses, "t"]++
+        else if (st == "parked") cnt[ses, "p"]++
         g = state_glyph(st)
         # strip the default FMT prefix "cmd · "; index/substr are byte-based
         # in bwk awk, and " · " is 4 bytes in UTF-8 — same byte math everywhere
@@ -784,17 +803,20 @@ render_tree() {
         # the pane you came from: the most recently used pane that is not the
         # current one. The MRU log ranks recency; when it is off or empty the
         # END block falls back to the tmux last-pane ({last}) instead.
-        if (id in rank && tgt != cur && (!(id in lastseen) || r < lastr)) { lastseen[id] = 1; lastid = id; lastr = r }
+        # Every row is its own pane id, so "first seen" is not a recency test:
+        # keep the best (lowest) rank outright.
+        if (id in rank && tgt != cur && (lastid == "" || r < lastr)) { lastid = id; lastr = r }
         # subprocess listing starts at the agent PROCESS when detection found
         # one: the agent is the pane headline already, its workers are the
         # interesting part. Without a detected agent pid, fall back to the
         # root process of the pane.
         kid[id] = (st != "" && st != "dead") ? (($10 in apid) ? apid[$10] : $10) : ""
-        if (excl_current && tgt == cur) {
+        if (is_cur) {
             # the current pane is never a pick target, but its window still
             # shows it read-only: the window line carries the pane and its
             # state next to the window name
             ccmd[wk] = cmd; cgl[wk] = g; cbody[wk] = b[id]; ctgt[wk] = tgt
+            sescur[ses] = tgt
             if (!(wk in wseen)) { wseen[wk] = 1; wslist[++m] = wk; wses[wk] = ses }
             next
         }
@@ -861,7 +883,12 @@ render_tree() {
             if (cnt[s, "k"]) counts = counts " " done_c ENVIRON["G_DONE"] " " cnt[s, "k"] rst
             if (cnt[s, "i"]) counts = counts " " idle_c ENVIRON["G_IDLE"] " " cnt[s, "i"] rst
             if (cnt[s, "a"]) counts = counts " " ask_c ENVIRON["G_ASK"] " " cnt[s, "a"] rst
+            if (cnt[s, "t"]) counts = counts " " wait_c ENVIRON["G_WAIT"] " " cnt[s, "t"] rst
+            if (cnt[s, "p"]) counts = counts " " parked_c ENVIRON["G_PARKED"] " " cnt[s, "p"] rst
             if (cnt[s, "d"]) counts = counts " " dead_c ENVIRON["G_DEAD"] " " cnt[s, "d"] rst
+            # a session whose only pane is the current one still needs a
+            # target: its own current pane (the window line renders it inline)
+            if (!(s in star)) star[s] = sescur[s]
             emit(star[s] sep bold "▸ " s rst counts sep id_of[star[s]])
             nw = 0
             for (x = 1; x <= m; x++) if (wses[wslist[x]] == s) wkeys[++nw] = wslist[x]
@@ -938,11 +965,23 @@ render_picks() {
 # so the key teaches the vocabulary without spending attention (or a row) on
 # marks that are not on screen. ANSI is fine — the tree picker runs --ansi.
 render_legend() {
-    local states legend pid state
-    states=" "
-    while IFS="$sep" read -r pid state; do
-        [[ -n "$state" ]] && states+="$state "
-    done <<< "$pane_statuses"
+    local states legend
+    # The states of the rows actually in the list — not every state in the
+    # snapshot: with a state filter on, the legend must not advertise glyphs
+    # that the filtered list cannot show.
+    states="$(printf '%s\n' "$panes_raw" | awk -v sep="$sep" '
+        BEGIN {
+            n = split(ENVIRON["pane_statuses"], S, "\n")
+            for (i = 1; i <= n; i++) if (S[i] != "") {
+                p = index(S[i], sep)
+                if (p > 0) st[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
+            }
+        }
+        {
+            p = index($0, sep)
+            if (p > 0) { id = substr($0, 1, p - 1); if (id in st) seen[st[id]] = 1 }
+        }
+        END { for (s in seen) printf " %s ", s }')"
     legend=""
     [[ "$states" == *" stuck "* ]] && legend+="$C_STUCK${G_STUCK:-⚠}$RSTB stuck  "
     [[ "$states" == *" running "* ]] && legend+="$C_RUN${G_RUN:-⣽}$RSTB busy  "
@@ -1042,6 +1081,27 @@ apply_state_filter() {
             stt = ($1 in st) ? st[$1] : ""
             if (stt in keep) print
         }')"
+}
+
+# render_header <action> — the picker's header text: the title, the glyph
+# legend of the rows currently cached, the state filter's current stop and
+# the keys. pane.sh builds its initial header from this and re-runs it through
+# transform-header after every ctrl-x cycle, so the header keeps in step with
+# the list instead of freezing at the state the picker opened in.
+render_header() {
+    local action="${1:-switch}" legend="" flt
+    [[ -f "$cache_dir/legend" ]] && legend="$(< "$cache_dir/legend")"
+    flt="$(state_filter)"
+    [[ -n "$flt" ]] || flt="all"
+    if [[ "$action" == "join" ]]; then
+        printf 'Select target pane(s). Press TAB to mark multiple items.\n'
+    else
+        printf 'Select target pane.\n'
+    fi
+    [[ -n "$legend" ]] && printf '%s\n' "$legend"
+    [[ "$action" == "switch" ]] \
+        && printf '\033[2mctrl-x: filter by agent state (%s)\033[0m\n' "$flt"
+    printf '\033[2malt-v: fullscreen preview\033[0m'
 }
 
 # ---------------------------------------------------------------------------
@@ -1213,20 +1273,29 @@ case "$mode" in
         # filter lives in the picker's cache dir, so it survives the reload
         # and every later refresh keeps it
         flt="$(state_filter)"
+        # every state the renderer can draw, attention first and in the same
+        # order the status segment counts them: all → stuck → ask → running →
+        # done → idle → wait → parked → dead → all
         case "$flt" in
-            "")         next_flt="ask" ;;
+            "")         next_flt="stuck" ;;
+            "stuck")    next_flt="ask" ;;
             "ask")      next_flt="running" ;;
             "running")  next_flt="done" ;;
             "done")     next_flt="idle" ;;
-            "idle")     next_flt="dead" ;;
+            "idle")     next_flt="wait" ;;
+            "wait")     next_flt="parked" ;;
+            "parked")   next_flt="dead" ;;
             "dead")     next_flt="" ;;
-            *)          next_flt="ask" ;;
+            *)          next_flt="stuck" ;;
         esac
         if [[ -d "$cache_dir" ]]; then
             printf '%s\n' "$next_flt" > "$cache_dir/state_filter.tmp" 2>/dev/null \
                 && mv -f "$cache_dir/state_filter.tmp" "$cache_dir/state_filter" 2>/dev/null
         fi
         render_fresh
+        ;;
+    header)
+        render_header "${query:-switch}"
         ;;
     tick)
         render_tick
@@ -1238,7 +1307,7 @@ case "$mode" in
         render_cached
         ;;
     *)
-        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query]" >&2
+        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query] | header [switch|join]" >&2
         exit 1
         ;;
 esac

@@ -103,17 +103,14 @@ else
     if [[ "$action" == "switch" || "$action" == "join" ]]; then
         # The tree leads; ANSI/delimiter/with-nth only affect how fzf shows and
         # searches field 2 — returned lines are still "target<sep>display".
-        # The header carries the glyph legend on a second line; the popup
-        # geometry (when the user did not pin one) fits the tree's height.
+        # The header carries the glyph legend and the keys; the popup
+        # geometry is owned by .envs.
         tree="$("$CURRENT_DIR/.pane-render" refresh)"
-        legend=""
-        [[ -f "$pane_cache/legend" ]] && legend="$(< "$pane_cache/legend")"
-        tree_header='Select target pane.'
-        [[ "$action" == "join" ]] && tree_header='Select target pane(s). Press TAB to mark multiple items.'
-        [[ -n "$legend" ]] && tree_header="$tree_header"$'\n'"$legend"
-        [[ "$action" == "switch" ]] \
-            && tree_header="$tree_header"$'\n'"$(printf '\e[2mctrl-x: filter by agent state\e[0m')"
-        tree_header="$tree_header"$'\n'"$(printf '\e[2malt-v: fullscreen preview\e[0m')"
+        # The header — title, the legend of the states on screen, the keys —
+        # also comes from the renderer: ctrl-x asks for it again after each
+        # cycle, so the legend and the active filter stay in step with the
+        # list instead of freezing at the state the picker opened in.
+        tree_header="$("$CURRENT_DIR/.pane-render" header "$action")"
 
         # The pane you came from — the most recently used pane that is not the
         # current one — is marked in the tree; the picker opens with the
@@ -146,10 +143,14 @@ else
         (( cursor_row > 0 )) && binds+=(--bind "start:pos($cursor_row)")
         if [[ "$action" == "switch" ]]; then
             binds+=(--bind "change:reload($render_cmd auto {q})")
-            # ctrl-x cycles the agent-state filter (all → ask → running →
-            # done → idle → dead → all); the filter lives in the cache dir, so
-            # the timer refresh keeps it for the rest of the run
-            binds+=(--bind "ctrl-x:reload($render_cmd cycle {q})")
+            # ctrl-x cycles the agent-state filter through every state
+            # (all → stuck → ask → running → done → idle → wait → parked →
+            # dead → all); the filter lives in the cache dir, so the timer
+            # refresh keeps it for the rest of the run. The cycle runs
+            # synchronously first, then the reload serves the list the cycle
+            # already rendered, then the header is rebuilt from the updated
+            # legend and filter — no action reads state a later one writes.
+            binds+=(--bind "ctrl-x:execute-silent($render_cmd cycle {q})+reload($render_cmd auto {q})+transform-header($render_cmd header $action)")
             if (( have_timer )) && (( refresh_secs > 0 )); then
                 binds+=(--bind "every($refresh_secs):reload($render_cmd refresh {q})")
             fi

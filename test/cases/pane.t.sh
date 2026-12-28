@@ -105,12 +105,14 @@ printf '%s\n' "$STDIN" | grep -q 'tail -f /var/log' \
 # The pick (fzf returned line 4 = dev:2.3) was recorded as its pane_id
 assert_eq "pick recorded" "%3" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-mru/pane")"
 
-# TMUX_FZF_MRU=0: plain list order (the list-panes row order), still a tree
+# TMUX_FZF_MRU=0: plain list order (the list-panes row order), still a tree.
+# The current pane is not a pick target: the session line jumps to the first
+# pickable pane (dev:2.0), while its own window line still shows it inline.
 stub_fzf_pick "$SANDBOX/fzf-dump-2"
 rm -f "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "MRU=0 restores list order" \
-"dev:2.1
+"dev:2.0
 dev:2.1
 dev:2.0
 dev:2.2
@@ -253,6 +255,34 @@ assert_eq "expired wait content rewritten to done" "done" "$(cat "$TAS/panes/dev
 line=$(printf '%s\n' "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-8" | sed 1d)" | grep 'w3')
 assert_contains "expired wait falls back to the rewritten done" \
     "claude $(printf '\033[1;32m✓\033[0m')" "$line"
+
+# Session counts cover every state the renderer can draw: wait and parked
+# used to vanish from the session line while the legend and the status
+# segment showed them.
+TAS="$SANDBOX/.cache/tmux-agent-status"
+mkdir -p "$TAS/panes" "$TAS/parked" "$TAS/wait"
+printf 'working\n' > "$TAS/panes/dev_%3.status"
+: > "$TAS/parked/dev_%3.parked"
+printf 'wait\n' > "$TAS/panes/ops_%5.status"
+echo "$(( $(date +%s) + 600 ))" > "$TAS/wait/ops_%5.wait"
+stub_fzf_pick "$SANDBOX/fzf-dump-8b"
+HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN8B=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-8b" | sed 1d)
+assert_contains "session line counts parked panes" \
+    "$(printf '\033[1m▸ dev\033[0m \033[2m⏸ 1\033[0m')" "$STDIN8B"
+assert_contains "session line counts timed waits" \
+    "$(printf '\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[36m⏳ 1\033[0m')" "$STDIN8B"
+
+# The legend follows the list the filter leaves on screen: a wait-only tree
+# must not advertise busy or idle glyphs it cannot show.
+stub_fzf_pick "$SANDBOX/fzf-dump-8c"
+HOME="$SANDBOX" TMUX_FZF_PANE_STATE=wait TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+ARGV8C=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-8c")
+assert_contains "filtered legend keeps the visible state" \
+    "$(printf '\033[36m⏳\033[0m timer')" "$ARGV8C"
+grep -q '⣽\|✓ done\|○ idle\|⏸ parked' <<< "$ARGV8C" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL filtered legend advertises states off screen"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   filtered legend hides states off screen"; }
 rm -rf "$TAS"
 
 # kill keeps the flat "S:W.P: detail" list (with [current] shortcut); the
@@ -379,6 +409,43 @@ assert_contains "last pane marked in the tree" "$(printf '\033[1;33m\357\201\240
 assert_contains "cursor opens on the marked row" "<start:pos(2)>" "$ARGV17"
 assert_contains "typing swaps in the pickable rows" "change:reload(" "$ARGV17"
 assert_contains "the board refreshes on its own" "every(2):reload(" "$ARGV17"
+
+# The marker takes the best-ranked non-current pane regardless of row order:
+# %0 is the newest here while %2 appears after it in the tmux list-panes order.
+printf '%%0\n%%2\n%%0\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
+stub_fzf_pick "$SANDBOX/fzf-dump-17b"
+"$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN17B=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-17b" | sed 1d)
+assert_contains "marker picks the newest non-current pane" \
+    "$(printf '\033[1;33m\357\201\240\033[0m zsh')" "$STDIN17B"
+printf '%s\n' "$STDIN17B" | grep -q "$(printf '\033[1;33m\357\201\240\033[0m htop')" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL marker landed on a later row instead of the newest pane"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   marker ignores row order"; }
+
+# The renderer ranks an append-only log by the newest occurrence: the log
+# between picker opens holds duplicates, and first-appearance ranking would
+# freeze a reused pane at its oldest position.
+printf '%%2\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
+PCDIR="$SANDBOX/pc-mru"; mkdir -p "$PCDIR"
+TMUX_FZF_PANE_CACHE="$PCDIR" TMUX_FZF_NO_RUST=1 "$PWD/scripts/.pane-render" refresh >/dev/null 2>&1
+TREE_DUP=$(cat "$PCDIR/tree")
+assert_eq "duplicate MRU log ranks the newest occurrence first" "dev:2.2" \
+    "$(printf '%s\n' "$TREE_DUP" | head -1 | cut -d"$sep" -f1)"
+
+# The current pane's recency keeps its window/session in place, but the jump
+# targets of those lines must be pickable panes: when the current pane is the
+# newest, Enter on the session/window line must still land on the pane you
+# used before it (here ops:0.1 = %5 is current, %4 = ops:0.0 is next).
+export STUB_CURRENT="ops:0.1"
+printf '%%4\n%%5\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
+stub_fzf_pick "$SANDBOX/fzf-dump-17c"
+"$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN17C=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-17c" | sed 1d)
+assert_eq "session line targets a pickable pane" "ops:0.0" \
+    "$(printf '%s\n' "$STDIN17C" | grep '▸ ops' | head -1 | cut -d"$sep" -f1)"
+assert_eq "window line targets a pickable pane" "ops:0.0" \
+    "$(printf '%s\n' "$STDIN17C" | grep '0 w0' | head -1 | cut -d"$sep" -f1)"
+unset STUB_CURRENT
 
 # A query turns the tree into the pickable rows: one line per pane, MRU
 # ordered, without the session and window headers and without the subprocess
