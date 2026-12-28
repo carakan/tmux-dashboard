@@ -9,17 +9,26 @@ sep=$'\x1f'
 stub_tmux
 
 # --- re-skinable vocabulary --------------------------------------------------
-# The idle glyph and color come from the environment; the override reaches
+# The ready glyph and color come from the environment; the override reaches
 # every rendered row and survives a serve from the cache.
 export TMUX_FZF_PANE_CACHE="$SANDBOX/pc"
 mkdir -p "$TMUX_FZF_PANE_CACHE"
-out=$(TMUX_FZF_GLYPH_IDLE='!' TMUX_FZF_COLOR_IDLE='#00ff00' \
+out=$(TMUX_FZF_GLYPH_READY='!' TMUX_FZF_COLOR_READY='#00ff00' \
     "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
-assert_contains "glyph override reaches the idle row" "claude $(printf '\033[38;2;0;255;0m')!" "$out"
+assert_contains "glyph override reaches the ready row" "claude $(printf '\033[38;2;0;255;0m')!" "$out"
 assert_contains "hex color override reaches the escape" "$(printf '\033[38;2;0;255;0m')" "$out"
 # the cache replays the whole first render, overrides included
-out=$(TMUX_FZF_GLYPH_IDLE='!' "$REPO_ROOT/scripts/.pane-render" auto "" 2>/dev/null)
+out=$(TMUX_FZF_GLYPH_READY='!' "$REPO_ROOT/scripts/.pane-render" auto "" 2>/dev/null)
 assert_contains "the override survives a cached serve" "claude $(printf '\033[38;2;0;255;0m')!" "$out"
+# the renamed state is READY only: the old IDLE variables no longer skin anything
+out=$(TMUX_FZF_GLYPH_IDLE='!' TMUX_FZF_COLOR_IDLE='#ff0000' \
+    "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
+assert_contains "the ready row keeps the built-in glyph when the old IDLE var is set" \
+    "claude $(printf '\033[32m󰐊\033[0m')" "$out"
+case "$out" in
+    *"$(printf '\033[38;2;255;0;0m')"*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the old IDLE color still paints a row" ;;
+    *) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the removed IDLE variable is ignored" ;;
+esac
 
 # --- attention blink ---------------------------------------------------------
 # An ask pane pulses between the bold and the dim attention color: the tick

@@ -6,7 +6,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 sep=$'\x1f'
-stub_tmux   # %3 running (dev), %5 idle (ops); no sidecar
+stub_tmux   # %3 running (dev), %5 ready (ops); no sidecar
 export HOME="$SANDBOX"
 
 # a running-only filter: the dev tree survives with its running pane, ops —
@@ -19,11 +19,11 @@ printf '%s\n' "$STDIN_R" | cut -d"$sep" -f1 | grep -q '^ops' \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL filtered-out session leaked"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   filtered-out session disappears"; }
 
-# an idle-only filter flips it: ops survives, dev disappears
-stub_fzf_pick "$SANDBOX/dump-idle"
-TMUX_FZF_PANE_STATE=idle TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
-STDIN_I=$(sed -n '/== STDIN/,$p' "$SANDBOX/dump-idle" | sed 1d)
-assert_contains "idle filter keeps the idle pane" "ops:0.1" "$STDIN_I"
+# a ready-only filter flips it: ops survives, dev disappears
+stub_fzf_pick "$SANDBOX/dump-ready"
+TMUX_FZF_PANE_STATE=ready TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN_I=$(sed -n '/== STDIN/,$p' "$SANDBOX/dump-ready" | sed 1d)
+assert_contains "ready filter keeps the ready pane" "ops:0.1" "$STDIN_I"
 printf '%s\n' "$STDIN_I" | cut -d"$sep" -f1 | grep -q '^dev' \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL filtered-out session leaked"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the other filter direction holds"; }
@@ -43,7 +43,7 @@ export TMUX_FZF_PANE_CACHE="$pc"
 "$REPO_ROOT/scripts/.pane-render" refresh >/dev/null 2>&1   # baseline: everything
 assert_contains "unfiltered tree has both sessions" "ops" "$(cat "$pc/tree")"
 # the cycle walks every state the renderer can draw — attention first, same
-# order as the status segment: stuck → ask → running → done → idle → wait →
+# order as the status segment: stuck → ask → running → done → ready → wait →
 # parked → dead → all — and re-renders with each stop
 "$REPO_ROOT/scripts/.pane-render" cycle >/dev/null 2>&1
 assert_eq "first cycle selects stuck" "stuck" "$(cat "$pc/state_filter")"
@@ -62,7 +62,7 @@ assert_contains "the running filter keeps the running pane" "dev:2.3" "$out"
 printf '%s\n' "$out" | grep -q 'ops' \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL filtered-out session leaked"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the cycle re-renders filtered"; }
-for st in done idle wait parked dead; do
+for st in done ready wait parked dead; do
     "$REPO_ROOT/scripts/.pane-render" cycle >/dev/null 2>&1
     assert_eq "cycle reaches $st" "$st" "$(cat "$pc/state_filter")"
 done

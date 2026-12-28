@@ -6,7 +6,7 @@
 - Manage windows (switch, link, move, swap, rename, kill).
 - Manage panes (switch, break, join, swap, layout, kill, resize). Switch/join show a session ▸ window › pane tree with per-pane agent status.
 - Jump between agents without the prefix (M-k / M-j); filter the pane tree by agent state; sweep dead panes with one cleanup action.
-- Optional status-bar segment counting every agent by state (⣽ running, ✓ done, ○ idle, 🔔 ask).
+- Optional status-bar segment counting every agent by state (⣽ running, ✓ done, 󰐊 ready, 🔔 ask).
 - Plan quota (Claude and Codex usage limits), track background tasks, and revive recently-closed agents — all from the menu.
 - Opt-in agent hub: an agent-to-agent CLI, a live agent sidebar, session workspaces, spawn lineage, snapshot/restore and AI window naming (`scripts/agent-hub.sh`, nothing bound by default).
 - Search commands and append to command prompt.
@@ -196,18 +196,20 @@ The board also marks **the pane you came from** — the most recently used pane 
 
 The busy glyph **spins**: the frames of the braille spinner (`⣽⣾⣻⣟⣏⣷`) turn in the tree while the board is open, so a running agent is visibly running. The frames are cheap — a frame re-reads the cached list and moves the spinner on, without asking tmux anything — and fzf's own loading indicator borrows the same glyphs (fzf ≥ 0.76), so the tree and the spinner speak one language.
 
-The indicators are **re-skinable**: `TMUX_FZF_GLYPH_<STATE>` and `TMUX_FZF_COLOR_<STATE>` (`running`, `stuck`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`) replace a state's glyph and color — an ANSI/256 code or `#RRGGBB` — and the tree, the flat lists, the legend and the status segment all follow the same table. Push them into the tmux global environment (`set-environment -g`) and every picker inherits them. The `ask` state — an agent waiting on you for interaction or feedback — carries a bell (**🔔**, re-skinnable) that **pulses**: on the tree and on the board its color alternates bold and dim on every animation frame, and on the status bar a shared pulse counter flips the bell between bold and dim on every refresh, so it keeps pulsing everywhere without stealing focus. A pane whose working directory is a git work tree carries a `⎇branch` badge, with `±` when it has tracked changes — one cached `git status` per directory per refresh, and a directory that is not a repo is cached negative for the same interval, so the probe never runs per keystroke.
+The indicators are **re-skinable**: `TMUX_FZF_GLYPH_<STATE>` and `TMUX_FZF_COLOR_<STATE>` (`running`, `stuck`, `done`, `ready`, `ask`, `wait`, `parked`, `dead`) replace a state's glyph and color — an ANSI/256 code or `#RRGGBB` — and the tree, the flat lists, the legend and the status segment all follow the same table. Push them into the tmux global environment (`set-environment -g`) and every picker inherits them. The `ask` state — an agent waiting on you for interaction or feedback — carries a bell (**🔔**, re-skinnable) that **pulses**: on the tree and on the board its color alternates bold and dim on every animation frame, and on the status bar a shared pulse counter flips the bell between bold and dim on every refresh, so it keeps pulsing everywhere without stealing focus. A pane whose working directory is a git work tree carries a `⎇branch` badge, with `±` when it has tracked changes — one cached `git status` per directory per refresh, and a directory that is not a repo is cached negative for the same interval, so the probe never runs per keystroke.
 
 States are inferred when the picker opens, from the pane itself — no daemon, no hooks. A pane counts as an agent pane when any process under it has an agent command (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp, pi) as its executable basename — or as the first argument's basename under an interpreter (`node`, `nodejs`, `bun`, `deno`, `python*`), so a wrapper install like `node /path/to/bin/claude` is still named claude. Launcher prefixes are skipped first (`env NAME=value`, `command`, `exec`, `nohup`), so `env DEBUG=1 node /path/to/bin/claude` registers too (approach ported from [tmux-agent-status](https://github.com/samleeney/tmux-agent-status)'s agent-processes.sh). For every agent pane the tree also lists its live subprocesses — breadth-first from the **agent process** (not the pane's shell), so the agent is never repeated as its own first child, one two-space indent step per level below it, with a state mark each (`▸` on-cpu, `·` sleeping, `⏸` stopped, `✝` zombie), capped at three plus a count line; picking a subprocess line jumps to its pane. Only live processes exist here: a finished subprocess vanishes from `ps`, and no daemon remembers it. The same agent name and state glyph appear in the flat lists (`kill`, `swap`, `break`, `resize`), so a pane whose wrapper is `node` still reads `claude ⣽`. If the [tmux-agent-status](https://github.com/samleeney/tmux-agent-status) plugin is installed, its hook-written cache (`~/.cache/tmux-agent-status`) is read instead for the panes it tracks — exact lifecycle states (including `ask` and parked panes) replace the heuristic, with no configuration on either side.
 
 The precedence runs on freshness: while a sidecar file is fresh — `TMUX_FZF_STATUS_TTL` seconds of silence, default 900 — its exact state wins, because a finished turn's last output lines can still hold spinner remnants and must not read as working. Once a sidecar goes stale it says nothing and what the pane shows wins: a spinner that rotates between two samples means running, a frozen one means a finished turn, and a question on screen means ask. A hook that stops firing can therefore never pin a stale glyph forever.
 
+A finished turn shows the **done** glyph (`✓`) only for `TMUX_FZF_DONE_SECS` seconds (default 60) after the agent finished work, then reads **ready** (`󰐊`): the finish instant is the sidecar status file's mtime for the exact `done` state, otherwise tmux's `pane_last_output_time` (tmux ≥ 3.8); on older tmux a marker in the renderer cache records the first observation, so the icon still ages out. `done` therefore means "a turn just ended", `ready` means "at the prompt, nothing running".
+
 | glyph | meaning |
 | --- | --- |
 | `⣽` yellow | coding agent running (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp): a spinner or `esc to interrupt` in its last output lines that keeps rotating between samples, or a fresh exact `working` state from tmux-agent-status |
 | `⚠` bold red | agent **stuck**: the spinner keeps rotating but the agent's process tree has burned no CPU for `TMUX_FZF_STUCK_SECS` seconds (default 600) — a hung tool call, not a slow one. A fresh exact sidecar state still outranks it |
-| `✓` bold green | agent **done** — a finished turn that has not been looked at yet: a fresh exact `done` from tmux-agent-status, or a frozen spinner remnant of a turn that ended |
-| `○` green | agent idle — no sign of a running turn right now (inferred) |
+| `✓` bold green | agent **done** — a finished turn, shown only for `TMUX_FZF_DONE_SECS` seconds (default 60) after the agent finished work: a fresh exact `done` from tmux-agent-status (aged by its file mtime), a frozen spinner remnant, or a pane whose output stopped inside the window (`#{pane_last_output_time}`; on tmux < 3.8 a first-observation marker ages it out). After the window it reads ready |
+| `󰐊` green | agent **ready** — at the prompt, no turn running (formerly *idle*): a pane whose last output is older than the done window, or an inferred no-sign-of-a-turn state that already aged out |
 | `🔔` red, pulsing | agent needs you — interaction or feedback wanted: a question on screen (`do you want`, `yes/no`, `[y/N]`, `allow this`, …) or an exact `ask` from tmux-agent-status while it is still fresh; the bell pulses bold/dim on every refresh |
 | `⏳` cyan | agent on a timed wait that has not expired yet (exact `wait`) |
 | `⏸` dim | agent parked by tmux-agent-status |
@@ -215,20 +217,20 @@ The precedence runs on freshness: while a sidecar file is fresh — `TMUX_FZF_ST
 | *(none)* | plain pane — no state is invented for it |
 | `` yellow | the pane you came from — the most recently used pane that is not the current one, or tmux's `{last}` pane when the MRU log is off or empty |
 
-Sessions show aggregate counts (`⣽ 1 ✓ 2 ○ 3 🔔 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
+Sessions show aggregate counts (`⣽ 1 ✓ 2 󰐊 3 🔔 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
 
 | variable | default | meaning |
 | --- | --- | --- |
 | `TMUX_FZF_PANE_REFRESH` | `2` | seconds between two live refreshes of the pane board; `0` freezes it |
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | the spinner's frame rate — seconds between two frames (fractional values allowed, `0.05` = 20 fps); `0` freezes the spinner |
 | `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | the braille frames the spinner cycles through, space-separated; the same set feeds fzf's own loading indicator (fzf ≥ 0.76) |
-| `TMUX_FZF_PANE_STATE` | *(unset)* | comma-separated agent states the tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `idle`, `wait`, `parked`, `dead`); unset shows every state — `ctrl-x` in the switch picker cycles the filter live |
+| `TMUX_FZF_PANE_STATE` | *(unset)* | comma-separated agent states the tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`); unset shows every state · `ctrl-x` in the switch picker cycles the filter live |
 
 ### Filtering by agent state
 
-`TMUX_FZF_PANE_STATE` limits the tree and the pickable rows to the agent states you list — `stuck`, `ask`, `running`, `done`, `idle`, `wait`, `parked`, `dead`, comma separated. Sessions and windows with no matching pane disappear, so "show me everything that needs me" is `TMUX_FZF_PANE_STATE=ask,wait`. The flat kill/swap lists and the status counts are never filtered — they are structural and global by nature. The tree header legend follows the filtered list: it names only the states actually on screen.
+`TMUX_FZF_PANE_STATE` limits the tree and the pickable rows to the agent states you list — `stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`, comma separated. Sessions and windows with no matching pane disappear, so "show me everything that needs me" is `TMUX_FZF_PANE_STATE=ask,wait`. The flat kill/swap lists and the status counts are never filtered — they are structural and global by nature. The tree header legend follows the filtered list: it names only the states actually on screen.
 
-Inside the switch picker, **`ctrl-x`** cycles the filter live through every state — all → stuck → ask → running → done → idle → wait → parked → dead → all — and the header shows the active stop next to the key (`ctrl-x: filter by agent state (ask)`), rebuilding the legend from the rows the filter leaves. The cycle is per run: it lives in the picker's cache directory, and once you have cycled, it wins over `TMUX_FZF_PANE_STATE` until the picker closes.
+Inside the switch picker, **`ctrl-x`** cycles the filter live through every state — all → stuck → ask → running → done → ready → wait → parked → dead → all — and the header shows the active stop next to the key (`ctrl-x: filter by agent state (ask)`), rebuilding the legend from the rows the filter leaves. The cycle is per run: it lives in the picker's cache directory, and once you have cycled, it wins over `TMUX_FZF_PANE_STATE` until the picker closes.
 
 The current pane is never a pick target — you cannot re-pick yourself — but its window still shows it **read-only** next to the window name: a green `●` with the pane's command and state (`2 dotfiles ● omp ⣽`), so you always see where you are and whether your agent is busy or done. When the current pane is the only pane in its window, the window line carries it inline instead (`1 SD-blog ─ claude ⣽ · ~/d/p/tmux-fzf`). With `TMUX_FZF_SWITCH_CURRENT=1` the pane becomes a normal row and the annotation disappears.
 
@@ -258,7 +260,7 @@ scripts/mru.sh file [<ns>]   # print the log path
 
 ## Status-bar agent counter
 
-`scripts/.status` prints the per-state totals of every agent pane in the server as a colored segment — `⚠ 1 🔔 1 ⣽ 2 ✓ 1 ○ 3`, only the states that are present — from the same snapshot the tree uses. Counts lead with the states that need you (stuck, then ask), then the rest. Reference it from your status line and tmux refreshes it on its own cadence (`status-interval`):
+`scripts/.status` prints the per-state totals of every agent pane in the server as a colored segment — `⚠ 1 🔔 1 ⣽ 2 ✓ 1 󰐊 3`, only the states that are present — from the same snapshot the tree uses. Counts lead with the states that need you (stuck, then ask), then the rest. Reference it from your status line and tmux refreshes it on its own cadence (`status-interval`):
 
 ```tmux
 set -g status-right '#($TMUX_FZF_DIR/scripts/.status) %H:%M'
@@ -648,12 +650,13 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_PANE_REFRESH` | `2` | Seconds between live refreshes of the pane board; `0` freezes it. |
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | Seconds between spinner frames (fractional allowed, `0.05` = 20 fps); `0` freezes the spinner. |
 | `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | The braille frames the spinner cycles through, space-separated. The same set feeds fzf's own loading indicator (fzf ≥ 0.76), so the tree and the spinner speak one language. |
-| `TMUX_FZF_GLYPH_<STATE>` | built-in | Replaces a state's glyph (`running`, `stuck`, `done`, `idle`, `ask`, `wait`, `parked`, `dead`) everywhere the indicators render. `running` defaults to the live spinner frame; set it to pin the glyph. |
+| `TMUX_FZF_GLYPH_<STATE>` | built-in | Replaces a state's glyph (`running`, `stuck`, `done`, `ready`, `ask`, `wait`, `parked`, `dead`) everywhere the indicators render. `running` defaults to the live spinner frame; set it to pin the glyph. |
+| `TMUX_FZF_DONE_SECS` | `60` | Seconds a finished turn keeps the done glyph (`✓`) before it turns ready (`󰐊`). The finish instant is the sidecar file's mtime, or tmux's `pane_last_output_time` for inferred finishes. |
 | `TMUX_FZF_COLOR_<STATE>` | bold color per state | A state's color: an ANSI/256 code (`33`) or `#RRGGBB`. The `ask` blink variant is derived by swapping bold for dim, so a re-skinned state keeps pulsing. |
 | `TMUX_FZF_STUCK_SECS` | `600` | Seconds the agent's process tree may burn no CPU while its spinner keeps rotating, before the pane reads `⚠` stuck. `0` demotes on the second render; the two samples live in a cache, not a daemon. |
 | `TMUX_FZF_MENU_USAGE` | `1` | `1` puts the plan-quota line in the menu header when a provider reports limits; the header is omitted entirely when nobody is logged in. `0` skips the probe. |
 | `TMUX_FZF_QUOTA_TIMEOUT` | `15` | Seconds a quota probe may take; the menu header caps it at `6` so opening the menu never waits on a dead network. |
-| `TMUX_FZF_PANE_STATE` | *(unset)* | Comma-separated agent states the pane tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `idle`, `wait`, `parked`, `dead`); unset shows every state. `ctrl-x` in the switch picker cycles the filter live — see [Filtering by agent state](#filtering-by-agent-state) |
+| `TMUX_FZF_PANE_STATE` | *(unset)* | Comma-separated agent states the pane tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`); unset shows every state. `ctrl-x` in the switch picker cycles the filter live — see [Filtering by agent state](#filtering-by-agent-state) |
 | `TMUX_FZF_WINDOW_FILTER` | *(none)* | A tmux format filter applied to the window list before it is shown (see [Filter](#filter)). |
 | `TMUX_FZF_SWITCH_CURRENT` | *(unset)* | Non-empty re-admits the current pane, window **and** session to their pickers (see [Filter](#filter)). |
 | `TMUX_FZF_SWITCH_CURRENT_PANE` | *(→ global)* | Per-entity override: `1` re-includes the current pane, `0` excludes it, unset falls back to `TMUX_FZF_SWITCH_CURRENT`. A `0` here overrides a global `1`. |

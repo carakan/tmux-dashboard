@@ -207,17 +207,54 @@ const ASK_MARKS: [&str; 13] = [
 /// running on a pane forever. Same default as the bash half's status_fresh.
 const STATUS_TTL_SECS: u64 = 900;
 
+fn file_mtime_epoch(path: &std::path::Path) -> Option<u64> {
+    let md = std::fs::metadata(path).ok()?;
+    let modified = md.modified().ok()?;
+    modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
 fn status_file_fresh(path: &std::path::Path) -> bool {
-    let Ok(md) = std::fs::metadata(path) else {
-        return false;
+    match file_mtime_epoch(path) {
+        Some(m) => now_epoch().saturating_sub(m) <= STATUS_TTL_SECS,
+        None => false,
+    }
+}
+
+/// Seconds a finished turn keeps the done glyph before it reads ready.
+/// Same knob and default as the bash half's TMUX_FZF_DONE_SECS.
+fn done_secs() -> u64 {
+    std::env::var("TMUX_FZF_DONE_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60)
+}
+
+/// The state a finished turn reads as: "done" while the finish is younger
+/// than `ttl` seconds, "ready" afterwards. `finish_ts` is the sidecar file's
+/// mtime or tmux's pane_last_output_time (a numeric epoch, 0 included — 0 is
+/// long past, so ready); None means the tmux does not report it, so a marker
+/// under the render cache remembers the first observation and the icon still
+/// ages out instead of staying lit forever.
+fn finished_state(
+    pid: &str,
+    finish_ts: Option<u64>,
+    now: u64,
+    ttl: u64,
+    cache_dir: &std::path::Path,
+) -> &'static str {
+    let age = if let Some(ts) = finish_ts {
+        now.saturating_sub(ts)
+    } else {
+        let marker = cache_dir.join("finished").join(pid);
+        if let Some(m) = file_mtime_epoch(&marker) {
+            now.saturating_sub(m)
+        } else {
+            let _ = std::fs::create_dir_all(cache_dir.join("finished"));
+            let _ = std::fs::write(&marker, "");
+            0
+        }
     };
-    let Ok(modified) = md.modified() else {
-        return false;
-    };
-    let Ok(elapsed) = modified.elapsed() else {
-        return false;
-    };
-    elapsed.as_secs() <= STATUS_TTL_SECS
+    if age <= ttl { "done" } else { "ready" }
 }
 
 fn base_name(s: &str) -> &str {
@@ -507,8 +544,11 @@ fn print_snapshot() -> io::Result<()> {
     // The last two fields carry the peer metadata the agents contract
     // publishes: the parent link spawn writes and the session's orchestrator
     // role, both plain tmux user options so they outlive every cache file.
+    // field 13 is pane_last_output_time (epoch seconds; empty on tmux < 3.8)
+    // — the finish instant that ages the done glyph out to ready; the same
+    // field bash appends so both halves hand out identical rows.
     let panes_fmt = format!(
-        "#{{pane_id}}{s}#S:#{{window_index}}.#{{pane_index}}{s}#S{s}#{{window_index}}{s}#{{window_name}}{s}#{{pane_current_command}}{s}#{{pane_dead}}{s}{fmt}{s}#{{pane_current_path}}{s}#{{pane_pid}}{s}#{{@tmfzf-parent}}{s}#{{@tmfzf-orchestrator}}",
+        "#{{pane_id}}{s}#S:#{{window_index}}.#{{pane_index}}{s}#S{s}#{{window_index}}{s}#{{window_name}}{s}#{{pane_current_command}}{s}#{{pane_dead}}{s}{fmt}{s}#{{pane_current_path}}{s}#{{pane_pid}}{s}#{{@tmfzf-parent}}{s}#{{@tmfzf-orchestrator}}{s}#{{pane_last_output_time}}",
         s = sep,
         fmt = fmt
     );
@@ -564,12 +604,23 @@ fn print_snapshot() -> io::Result<()> {
         tas_dir = std::path::PathBuf::new();
     }
     let tas_now = now_epoch();
+    let dsecs = done_secs();
+    // the render cache (markers, git badges): needed by the state loop for
+    // the tmux < 3.8 finish marker below
+    let cache_dir = std::env::var("TMUX_FZF_PANE_CACHE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("tmux-fzf-snap-cache.{}", std::process::id()))
+        });
     let mut pane_statuses: Vec<String> = Vec::new();
     for row in &rows {
         if row.len() < 10 {
             continue;
         }
         let pid = &row[0];
+        let last_out = row.get(12).map(String::as_str).unwrap_or("").trim();
         let target = &row[1];
         let sess = &row[2];
         let _win = &row[3];
@@ -581,6 +632,7 @@ fn print_snapshot() -> io::Result<()> {
         let root = &row[9];
         let _ = (&target, &sess);
         let mut state = String::new();
+        let mut finish_ts: Option<u64> = None;
         if dead == "1" {
             state = "dead".into();
         } else if agent_roots.contains(root)
@@ -635,14 +687,17 @@ fn print_snapshot() -> io::Result<()> {
                         .trim()
                         .to_string();
                     if !status.is_empty() && status_file_fresh(&status_file) {
-                        state = match status.as_str() {
-                            "working" => "running",
-                            "ask" => "ask",
-                            "wait" => "wait",
-                            "done" => "done",
-                            _ => "",
+                        match status.as_str() {
+                            "working" => state = "running".into(),
+                            "ask" => state = "ask".into(),
+                            "wait" => state = "wait".into(),
+                            "done" => {
+                                // the file's mtime is the hook's Stop instant
+                                finish_ts = file_mtime_epoch(&status_file);
+                                state = "done".into();
+                            }
+                            _ => {}
                         }
-                        .to_string();
                     }
                 }
                 if state.is_empty() {
@@ -691,9 +746,20 @@ fn print_snapshot() -> io::Result<()> {
                         state = "ask".into();
                     }
                 }
+                // no sign of a running turn: the turn is over (or the agent
+                // sits at its prompt); the window below picks done or ready
                 if state.is_empty() {
-                    state = "idle".into();
+                    state = "done".into();
                 }
+            }
+            // finished panes: done (✓) for done_secs after the finish, ready
+            // afterwards; an active state clears a stale first-observation
+            // marker
+            if state == "done" {
+                let ts = finish_ts.or_else(|| last_out.parse::<u64>().ok());
+                state = finished_state(pid, ts, tas_now, dsecs, &cache_dir).into();
+            } else if matches!(state.as_str(), "running" | "stuck" | "ask") {
+                let _ = std::fs::remove_file(cache_dir.join("finished").join(pid));
             }
         }
         if !state.is_empty() {
@@ -703,13 +769,6 @@ fn print_snapshot() -> io::Result<()> {
 
     // git badges: one cached "git status -b --untracked-files=no" per
     // distinct directory, 30 s, negative results cached the same way
-    let cache_dir = std::env::var("TMUX_FZF_PANE_CACHE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("tmux-fzf-snap-cache.{}", std::process::id()))
-        });
     let mut paths: Vec<String> = rows.iter().filter(|r| r.len() >= 9).map(|r| r[8].clone()).collect();
     paths.sort();
     paths.dedup();
@@ -1228,7 +1287,7 @@ fn counts(agents: &[Agent]) -> [usize; 4] {
             "stuck" => c[0] += 1,
             "running" => c[1] += 1,
             "ask" => c[2] += 1,
-            "idle" => c[3] += 1,
+            "ready" => c[3] += 1,
             _ => {}
         }
         c
@@ -1256,7 +1315,7 @@ fn state_style(state: &str, tick: u64) -> (String, Style) {
             )
         }
         "done" => ("✓".into(), Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
-        "idle" => ("○".into(), Style::default().fg(Color::Green)),
+        "ready" => ("\u{f040a}".into(), Style::default().fg(Color::Green)),
         "wait" => ("⏳".into(), Style::default().fg(Color::Cyan)),
         "parked" => ("⏸".into(), Style::default().fg(Color::DarkGray)),
         "dead" => (
@@ -1464,7 +1523,7 @@ fn print_segment() -> io::Result<()> {
             "ask" => n[1] += 1,
             "running" => n[2] += 1,
             "done" => n[3] += 1,
-            "idle" => n[4] += 1,
+            "ready" => n[4] += 1,
             "wait" => n[5] += 1,
             "parked" => n[6] += 1,
             "dead" => n[7] += 1,
@@ -1472,10 +1531,10 @@ fn print_segment() -> io::Result<()> {
         }
     }
     // attention first: stuck and ask lead the segment
-    const STATES: [&str; 8] = ["STUCK", "ASK", "RUNNING", "DONE", "IDLE", "WAIT", "PARKED", "DEAD"];
+    const STATES: [&str; 8] = ["STUCK", "ASK", "RUNNING", "DONE", "READY", "WAIT", "PARKED", "DEAD"];
     const DFLTC: [&str; 8] = ["1;31", "1;31", "1;33", "1;32", "32", "36", "2", "2;31"];
     // G_RUN empty means "the live spinner frame", which the segment pins to ⣽.
-    const DFLTG: [&str; 8] = ["\u{26a0}", "\u{1f514}", "\u{28fd}", "✓", "○", "⏳", "⏸", "✝"];
+    const DFLTG: [&str; 8] = ["\u{26a0}", "\u{1f514}", "\u{28fd}", "✓", "\u{f040a}", "⏳", "⏸", "✝"];
     let mut out = String::new();
     let pulse = seg_spin_parity();
     for (i, st) in STATES.iter().enumerate() {
@@ -1751,7 +1810,7 @@ fn pct_style(pct: u64) -> Style {
 fn print_status() -> io::Result<()> {
     let agents = fetch().unwrap_or_default();
     let c = counts(&agents);
-    println!("{} stuck  {} running  {} asking  {} idle", c[0], c[1], c[2], c[3]);
+    println!("{} stuck  {} running  {} asking  {} ready", c[0], c[1], c[2], c[3]);
     for a in &agents {
         println!("{} {} {} {}", a.target, a.kind, a.state, a.path);
     }
@@ -2414,7 +2473,10 @@ fn main() -> io::Result<()> {
                         Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        format!("{} running  {} asking  {} idle   {hints}", c[0], c[1], c[2]),
+                        format!(
+                            "{} stuck  {} running  {} asking  {} ready   {hints}",
+                            c[0], c[1], c[2], c[3]
+                        ),
                         Style::default().fg(Color::DarkGray),
                     ),
                 ]),
@@ -2615,15 +2677,46 @@ mod tests {
 
     #[test]
     fn env_style_prefers_override_and_parses_hex() {
-        unsafe { std::env::set_var("TMUX_FZF_COLOR_IDLE", "#ff5500") };
-        assert_eq!(env_style("IDLE", "32"), "\u{1b}[38;2;255;85;0m");
-        unsafe { std::env::set_var("TMUX_FZF_COLOR_IDLE", "35") };
-        assert_eq!(env_style("IDLE", "32"), "\u{1b}[35m");
+        unsafe { std::env::set_var("TMUX_FZF_COLOR_READY", "#ff5500") };
+        assert_eq!(env_style("READY", "32"), "\u{1b}[38;2;255;85;0m");
+        unsafe { std::env::set_var("TMUX_FZF_COLOR_READY", "35") };
+        assert_eq!(env_style("READY", "32"), "\u{1b}[35m");
         // a malformed hex falls back to the built-in default, like the awk
-        unsafe { std::env::set_var("TMUX_FZF_COLOR_IDLE", "#zzz") };
-        assert_eq!(env_style("IDLE", "32"), "\u{1b}[32m");
-        unsafe { std::env::remove_var("TMUX_FZF_COLOR_IDLE") };
-        assert_eq!(env_style("IDLE", "32"), "\u{1b}[32m");
+        unsafe { std::env::set_var("TMUX_FZF_COLOR_READY", "#zzz") };
+        assert_eq!(env_style("READY", "32"), "\u{1b}[32m");
+        unsafe { std::env::remove_var("TMUX_FZF_COLOR_READY") };
+        assert_eq!(env_style("READY", "32"), "\u{1b}[32m");
+    }
+
+    #[test]
+    fn ready_state_has_its_own_glyph_and_the_old_idle_name_is_gone() {
+        assert_eq!(state_style("ready", 0).0, "\u{f040a}");
+        // the renamed state must not answer to the old name
+        assert_eq!(state_style("idle", 0).0, " ");
+        let agents = vec![
+            Agent { target: "%1".into(), path: "/a".into(), kind: "claude".into(), state: "ready".into() },
+            Agent { target: "%2".into(), path: "/b".into(), kind: "omp".into(), state: "done".into() },
+        ];
+        assert_eq!(counts(&agents), [0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn finished_state_ages_from_done_to_ready() {
+        let dir = std::env::temp_dir().join(format!("tmfzf-finished-test.{}", std::process::id()));
+        // inside the window the finished turn reads done, after it ready
+        assert_eq!(finished_state("%9", Some(1000), 1060, 60, &dir), "done");
+        assert_eq!(finished_state("%9", Some(1000), 1061, 60, &dir), "ready");
+        // an older finish (or a shorter TTL) turns ready sooner
+        assert_eq!(finished_state("%9", Some(1000), 1021, 20, &dir), "ready");
+        // a numeric 0 is an epoch long past: ready, never a forever-lit done
+        assert_eq!(finished_state("%8", Some(0), 2000, 60, &dir), "ready");
+        // an unknown finish instant falls back to the observation marker:
+        // the first observation reads done and plants the marker for later
+        assert_eq!(finished_state("%6", None, 2000, 60, &dir), "done");
+        assert!(dir.join("finished").join("%6").is_file());
+        // a future finish timestamp degrades to age 0 instead of underflowing
+        assert_eq!(finished_state("%7", Some(5000), 1000, 60, &dir), "done");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

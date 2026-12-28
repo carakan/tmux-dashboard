@@ -144,7 +144,7 @@ else
         if [[ "$action" == "switch" ]]; then
             binds+=(--bind "change:reload($render_cmd auto {q})")
             # ctrl-x cycles the agent-state filter through every state
-            # (all → stuck → ask → running → done → idle → wait → parked →
+            # (all → stuck → ask → running → done → ready → wait → parked →
             # dead → all); the filter lives in the cache dir, so the timer
             # refresh keeps it for the rest of the run. The cycle runs
             # synchronously first, then the reload serves the list the cycle

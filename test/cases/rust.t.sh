@@ -40,10 +40,10 @@ assert_pair() { # assert_pair <name> <cmd-a> <cmd-b>
 #    re-skinned (the re-skinable table resolves the same way in both halves)
 assert_pair "segment matches the awk renderer" \
     "scripts/.pane-render status" "$bin segment"
-export TMUX_FZF_GLYPH_IDLE='·' TMUX_FZF_COLOR_ASK='#ff5555'
+export TMUX_FZF_GLYPH_READY='·' TMUX_FZF_COLOR_ASK='#ff5555'
 assert_pair "segment matches under re-skin overrides" \
     "scripts/.pane-render status" "$bin segment"
-unset TMUX_FZF_GLYPH_IDLE TMUX_FZF_COLOR_ASK
+unset TMUX_FZF_GLYPH_READY TMUX_FZF_COLOR_ASK
 
 # 2. the status segment honours TMUX_FZF_NO_RUST by falling back to awk, and
 #    the fallback output is the same contract
@@ -87,9 +87,10 @@ agents="$(scripts/.pane-render agents 2>/dev/null || true)"
 # captured snapshot via the binary's snapshot knob
 printf '%s\n' "$agents" > "$SANDBOX/agents.snapshot"
 export TMUX_FZF_AGENTS_SNAPSHOT="$SANDBOX/agents.snapshot"
-exp="$(printf '%s' "$agents" | awk -F'\x1f' '
-    $5 == "stuck" { s++ } $5 == "running" { r++ } $5 == "ask" { a++ } $5 == "idle" { i++ }
-    END { printf "%d stuck  %d running  %d asking  %d idle", s, r, a, i }')"
+# $'\x1f' expanded by the shell: BSD awk does not understand \x escapes in -F
+exp="$(printf '%s' "$agents" | awk -F $'\x1f' '
+    $5 == "stuck" { s++ } $5 == "running" { r++ } $5 == "ask" { a++ } $5 == "ready" { i++ }
+    END { printf "%d stuck  %d running  %d asking  %d ready", s, r, a, i }')"
 got="$("$bin" status 2>/dev/null | head -1)"
 unset TMUX_FZF_AGENTS_SNAPSHOT
 assert_eq "status summary counts the contract" "$exp" "$got"
@@ -100,12 +101,17 @@ assert_eq "status summary counts the contract" "$exp" "$got"
 #    cleanup, and the rust side must read the same state back.
 # two live calls can straddle an agent state flip (a pane going busy between
 # them); retry the pair until it lands on one stable state
+# The stub stamps the frozen-spinner pane with the current epoch; pinned here
+# so the two snapshots taken a second apart compare byte for byte (field 13
+# included, still inside the done window so both halves resolve it the same).
+export STUB_LAST_OUT=$(( $(date +%s) - 30 ))
 for attempt in 1 2 3 4 5; do
     a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
     b="$("$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
     [ "$a" = "$b" ] && break
 done
 assert_eq "snapshot parity rust vs awk" "$a" "$b"
+unset STUB_LAST_OUT
 
 # 6. the previewer folds long lines to the window width instead of clipping:
 #    nothing is cut away (the first and last tokens survive) and no line is

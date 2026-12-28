@@ -7,7 +7,7 @@
 #
 #   agent-hub.sh list [--json]         every agent: kind, state, target, path
 #                                     with parent link, role and agent pid
-#   agent-hub.sh state <pane>           one pane's state (working/ask/idle/…)
+#   agent-hub.sh state <pane>           one pane's state (working/ask/ready/…)
 #   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
 #   agent-hub.sh wait <pane> [secs]     until the pane stops running (or dies)
 #   agent-hub.sh spawn <kind> [path]    launch an agent in a new window, print its pane id
@@ -82,14 +82,27 @@ cmd_state() {
     if [ -f "$f" ]; then
         st=$(head -1 "$f" 2>/dev/null | tr -d '[:space:]')
         case "$st" in
-            working|ask|done) printf '%s\n' "$st"; return 0 ;;
-            wait)             printf 'wait\n'; return 0 ;;
+            working|ask) printf '%s\n' "$st"; return 0 ;;
+            done)
+                # finished only for TMUX_FZF_DONE_SECS after the turn ended
+                # (the status file's mtime is the hook's Stop instant), then
+                # ready
+                lo=$(date -r "$f" +%s 2>/dev/null) || lo=""
+                [ -n "$lo" ] || lo=$(stat -c %Y "$f" 2>/dev/null) || lo=""
+                [ -n "$lo" ] || lo=$(stat -f %m "$f" 2>/dev/null) || lo=""
+                if [ -n "$lo" ] && [ $((now - lo)) -le "${TMUX_FZF_DONE_SECS:-60}" ]; then
+                    printf 'done\n'
+                else
+                    printf 'ready\n'
+                fi
+                return 0 ;;
+            wait) printf 'wait\n'; return 0 ;;
         esac
     fi
     # inference, same idea as the tree: spinner or busy phrases mean running
     case "$(tmux capture-pane -p -t "$pane" -S -12 2>/dev/null)" in
         *"esc to interrupt"*|*Thinking*|*⠋*|*⣾*|*⣽*|*⣻*|*✳*|*✻*) printf 'running\n' ;;
-        *) printf 'idle\n' ;;
+        *) printf 'ready\n' ;;
     esac
 }
 
@@ -209,7 +222,7 @@ cmd_sidebar() {
                     case "$state" in
                         running) g='⣽'; c='33' ;;
                         ask)     g='🔔'; c='31' ;;
-                        idle)    g='○'; c='32' ;;
+                        ready)   g='󰐊'; c='32' ;;
                         done)    g='✓'; c='1;32' ;;
                         wait)    g='⏳'; c='36' ;;
                         parked)  g='⏸'; c='90' ;;

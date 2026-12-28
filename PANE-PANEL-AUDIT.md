@@ -25,7 +25,7 @@ filter and the timer refresh; then pinned each defect with a test.
 
 ## State coverage after the fix (every stage)
 
-| stage | stuck | ask | running | done | idle | wait | parked | dead |
+| stage | stuck | ask | running | done | ready (was idle) | wait | parked | dead |
 |---|---|---|---|---|---|---|---|---|
 | tree pane row (`state_glyph`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | tree session counts | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (F4) | ✓ (F4) | ✓ |

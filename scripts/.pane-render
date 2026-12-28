@@ -105,7 +105,7 @@ dir_shrink='
         if (st == "running") return run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : spin_frame) rst
         if (st == "stuck") return stuck_c ENVIRON["G_STUCK"] rst
         if (st == "done") return done_c ENVIRON["G_DONE"] rst
-        if (st == "idle") return idle_c ENVIRON["G_IDLE"] rst
+        if (st == "ready") return ready_c ENVIRON["G_READY"] rst
         if (st == "ask") return (blink ? askc_b : ask_c) ENVIRON["G_ASK"] rst
         if (st == "wait") return wait_c ENVIRON["G_WAIT"] rst
         if (st == "parked") return parked_c ENVIRON["G_PARKED"] rst
@@ -119,7 +119,7 @@ dir_shrink='
         # shell reads TMUX_FZF_GLYPH_<STATE> / TMUX_FZF_COLOR_<STATE> and
         # exports the escapes, so tree, picks, flat, the legend and the status
         # segment all speak one re-skinable vocabulary.
-        run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; idle_c = ENVIRON["C_IDLE"]
+        run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; ready_c = ENVIRON["C_READY"]
         ask_c = ENVIRON["C_ASK"]; askc_b = ENVIRON["C_ASK_B"]
         wait_c = ENVIRON["C_WAIT"]; parked_c = ENVIRON["C_PARKED"]; dead_c = ENVIRON["C_DEAD"]
         stuck_c = ENVIRON["C_STUCK"]
@@ -231,22 +231,55 @@ cpu_idle_long() {
     return 1
 }
 
-# The sidecar hint expires: a hook that stops firing must not pin ask or
-# running on a pane forever. TMUX_FZF_STATUS_TTL seconds of silence before
-# the capture heuristic takes the pane back.
-status_fresh() { # status_fresh <file> — true while the file's mtime is recent
+# file_mtime <file> — the file's mtime in epoch seconds into _file_mtime.
+# One portable source first: date -r reads a file's mtime on GNU and BSD
+# alike; the stat forms are the fallback (GNU -c, BSD -f). A file whose mtime
+# cannot be read at all counts as stale — the capture heuristic then owns the
+# pane, which is the safe direction.
+file_mtime() {
+    local m
     [[ -f "$1" ]] || return 1
-    # One portable mtime source first: date -r reads a file's mtime on GNU
-    # and BSD alike; the stat forms are the fallback (GNU -c, BSD -f). A file
-    # whose mtime cannot be read at all counts as stale — the capture
-    # heuristic then owns the pane, which is the safe direction.
-    local m now
     m=$(date -r "$1" +%s 2>/dev/null) || m=""
     [[ -n "$m" ]] || m=$(stat -c %Y "$1" 2>/dev/null) || m=""
     [[ -n "$m" ]] || m=$(stat -f %m "$1" 2>/dev/null) || m=""
     [[ "$m" =~ ^[0-9]+$ ]] || return 1
-    now=$(date +%s)
-    (( now - m <= ${TMUX_FZF_STATUS_TTL:-900} ))
+    _file_mtime=$m
+}
+
+# The sidecar hint expires: a hook that stops firing must not pin ask or
+# running on a pane forever. TMUX_FZF_STATUS_TTL seconds of silence before
+# the capture heuristic takes the pane back.
+status_fresh() { # status_fresh <file> — true while the file's mtime is recent
+    file_mtime "$1" || return 1
+    (( $(date +%s) - _file_mtime <= ${TMUX_FZF_STATUS_TTL:-900} ))
+}
+
+# A finished turn keeps the done glyph (✓) for TMUX_FZF_DONE_SECS seconds
+# after the agent stopped producing output, then becomes ready (󰐊).
+done_secs="${TMUX_FZF_DONE_SECS:-60}"
+[[ "$done_secs" =~ ^[0-9]+$ ]] || done_secs=60
+
+# finish_state <pid> <last_output_epoch> — set state to done while the finish
+# is younger than done_secs, ready afterwards. The finish instant is tmux's
+# pane_last_output_time (epoch seconds, tmux >= 3.8). When a tmux does not
+# report it (empty), a marker in the renderer cache remembers when this pane
+# first read as finished, so the icon still ages out instead of staying lit
+# forever. finish_state is called only for finished panes (frozen spinner,
+# busy vanished, sidecar done, or no sign of a turn).
+finish_state() {
+    local pid="$1" lo="$2" age marker="$cache_dir/finished/$pid"
+    if [[ "$lo" =~ ^[0-9]+$ ]]; then
+        # a numeric epoch, 0 included: 0 is an epoch long past (ready)
+        age=$(( tas_now - lo ))
+    elif [[ -f "$marker" ]]; then
+        if file_mtime "$marker"; then age=$(( tas_now - _file_mtime )); else age=0; fi
+    else
+        mkdir -p "$cache_dir/finished" 2>/dev/null
+        : > "$marker" 2>/dev/null
+        age=0
+    fi
+    (( age < 0 )) && age=0
+    if (( age <= done_secs )); then state=done; else state=ready; fi
 }
 
 # The busy spinner: the frames the running glyph cycles through. The frame
@@ -298,13 +331,13 @@ resolve_styles() {
     local name st dflt v code hex
     G_RUN="${TMUX_FZF_GLYPH_RUNNING:-}"
     G_DONE="${TMUX_FZF_GLYPH_DONE:-✓}"
-    G_IDLE="${TMUX_FZF_GLYPH_IDLE:-○}"
+    G_READY="${TMUX_FZF_GLYPH_READY:-󰐊}"
     G_ASK="${TMUX_FZF_GLYPH_ASK:-🔔}"
     G_WAIT="${TMUX_FZF_GLYPH_WAIT:-⏳}"
     G_PARKED="${TMUX_FZF_GLYPH_PARKED:-⏸}"
     G_DEAD="${TMUX_FZF_GLYPH_DEAD:-✝}"
     G_STUCK="${TMUX_FZF_GLYPH_STUCK:-⚠}"
-    for name in "RUNNING:1;33" "DONE:1;32" "IDLE:32" "ASK:1;31" "WAIT:36" "PARKED:2" "DEAD:2;31" "STUCK:1;31"; do
+    for name in "RUNNING:1;33" "DONE:1;32" "READY:32" "ASK:1;31" "WAIT:36" "PARKED:2" "DEAD:2;31" "STUCK:1;31"; do
         st="${name%%:*}"; dflt="${name#*:}"
         v="TMUX_FZF_COLOR_$st"; v="${!v}"
         [ -n "$v" ] || v="$dflt"
@@ -327,8 +360,8 @@ resolve_styles() {
         *)       C_ASK_B="${C_ASK/\[/[2;}" ;;
     esac
     RSTB=$'\e[0m'
-    export C_RUN C_DONE C_IDLE C_ASK C_ASK_B C_WAIT C_PARKED C_DEAD C_STUCK RSTB
-    export G_RUN G_DONE G_IDLE G_ASK G_WAIT G_PARKED G_DEAD G_STUCK
+    export C_RUN C_DONE C_READY C_ASK C_ASK_B C_WAIT C_PARKED C_DEAD C_STUCK RSTB
+    export G_RUN G_DONE G_READY G_ASK G_WAIT G_PARKED G_DEAD G_STUCK
 }
 resolve_styles
 
@@ -426,10 +459,12 @@ compute_snapshot() {
     # MRU key — S:W.P indices shift when windows close), the S:W.P target,
     # session, window index, window name, current command, dead flag, the
     # display detail, the raw working directory and the pane's process id for
-    # subprocess listing. The last two fields are the peer metadata user
-    # options, the same two the rust snapshot appends, so both halves hand
-    # the renderers byte-identical rows.
-    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}${sep}#{@tmfzf-parent}${sep}#{@tmfzf-orchestrator}")
+    # subprocess listing. The next two fields are the peer metadata user
+    # options; field 13 is tmux's pane_last_output_time (epoch seconds, empty
+    # on tmux < 3.8) — the instant an agent last produced output, which is
+    # what ages the done glyph out to ready. Both halves append the same
+    # fields, so the renderers get byte-identical rows.
+    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}${sep}#{@tmfzf-parent}${sep}#{@tmfzf-orchestrator}${sep}#{pane_last_output_time}")
     # debug hook: the rows as the renderers receive them
     if [ -n "${TMUX_FZF_RAW_DBG:-}" ]; then
         printf '%s\n' "$panes_raw" | sed "s/$sep/@/g; s/^/RAW: /" >&2
@@ -440,9 +475,11 @@ compute_snapshot() {
     # files carry the real lifecycle state and we read that. For every other
     # pane the status is inferred at render time from the pane itself: a pane
     # whose current command is a known coding agent gets its last output
-    # lines inspected; a spinner or "esc to interrupt" means running, anything
-    # else means no turn is running (idle). An exact done from the sidecar
-    # stays distinct: ✓ marks a finished turn that has not been looked at yet.
+    # lines inspected; a spinner or "esc to interrupt" means running, a
+    # question on screen means ask, anything else means the turn is over.
+    # A finished turn shows the done glyph (✓) for TMUX_FZF_DONE_SECS seconds
+    # after it finished, then turns ready (󰐊): done is the "a turn just ended"
+    # state, ready the "at the prompt waiting for you" one.
     # Dead panes
     # — any pane, agent or not — come straight from tmux's dead flag. Agent
     # panes are found by walking the process tree: a pane is an agent pane
@@ -550,9 +587,10 @@ compute_snapshot() {
     # command that prints nothing, so missing files are guarded by -f tests
     # instead.
     pane_statuses=""
-    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch; do
+    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout; do
         [ -n "$pid" ] || continue
         state=""
+        finish_lo=""
         if [[ "$pdead" == "1" ]]; then
             state=dead
         elif [[ " $agent_roots " == *" ${_proot} "* || -n "$tas_dir" && -f "$tas_dir/panes/${_psess}_${pid}.agent" ]]; then
@@ -593,7 +631,7 @@ compute_snapshot() {
                                 working) state=running ;;
                                 ask) state=ask ;;
                                 wait) state=wait ;;
-                                done) state=done ;;
+                                done) state=done; file_mtime "$status_file" && finish_lo=$_file_mtime ;;
                             esac
                         fi
                         [[ -n "${TMUX_FZF_DBG_STATE:-}" ]] \
@@ -633,7 +671,20 @@ compute_snapshot() {
                         state=ask
                     fi
                 fi
-                [[ -n "$state" ]] || state=idle
+                # No sign of a running turn: the turn is over (or the agent is
+                # at its prompt). finish_state below decides between done (✓,
+                # inside the TMUX_FZF_DONE_SECS window) and ready (󰐊).
+                [[ -n "$state" ]] || state=done
+            fi
+            # finished panes: the done glyph (✓) for done_secs after the
+            # finish, then ready. The finish instant is the sidecar file's
+            # mtime (an exact hook report), else tmux's pane_last_output_time,
+            # else the first-observation marker finish_state keeps.
+            if [[ "$state" == "done" ]]; then
+                [[ -n "$finish_lo" ]] || finish_lo="$_plastout"
+                finish_state "$pid" "$finish_lo"
+            elif [[ "$state" == "running" || "$state" == "stuck" || "$state" == "ask" ]]; then
+                [[ -f "$cache_dir/finished/$pid" ]] && rm -f "$cache_dir/finished/$pid"
             fi
         fi
         [ -n "$state" ] && pane_statuses+="${pid}${sep}${state}"$'\n'
@@ -783,7 +834,7 @@ render_tree() {
         if (st == "running") cnt[ses, "r"]++
         else if (st == "stuck") cnt[ses, "w"]++
         else if (st == "done") cnt[ses, "k"]++
-        else if (st == "idle") cnt[ses, "i"]++
+        else if (st == "ready") cnt[ses, "ready"]++
         else if (st == "dead") cnt[ses, "d"]++
         else if (st == "ask") cnt[ses, "a"]++
         else if (st == "wait") cnt[ses, "t"]++
@@ -881,7 +932,7 @@ render_tree() {
             if (cnt[s, "w"]) counts = counts " " stuck_c ENVIRON["G_STUCK"] " " cnt[s, "w"] rst
             if (cnt[s, "r"]) counts = counts " " run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : spin_frame) " " cnt[s, "r"] rst
             if (cnt[s, "k"]) counts = counts " " done_c ENVIRON["G_DONE"] " " cnt[s, "k"] rst
-            if (cnt[s, "i"]) counts = counts " " idle_c ENVIRON["G_IDLE"] " " cnt[s, "i"] rst
+            if (cnt[s, "ready"]) counts = counts " " ready_c ENVIRON["G_READY"] " " cnt[s, "ready"] rst
             if (cnt[s, "a"]) counts = counts " " ask_c ENVIRON["G_ASK"] " " cnt[s, "a"] rst
             if (cnt[s, "t"]) counts = counts " " wait_c ENVIRON["G_WAIT"] " " cnt[s, "t"] rst
             if (cnt[s, "p"]) counts = counts " " parked_c ENVIRON["G_PARKED"] " " cnt[s, "p"] rst
@@ -986,7 +1037,7 @@ render_legend() {
     [[ "$states" == *" stuck "* ]] && legend+="$C_STUCK${G_STUCK:-⚠}$RSTB stuck  "
     [[ "$states" == *" running "* ]] && legend+="$C_RUN${G_RUN:-⣽}$RSTB busy  "
     [[ "$states" == *" done "* ]] && legend+="$C_DONE$G_DONE$RSTB done  "
-    [[ "$states" == *" idle "* ]] && legend+="$C_IDLE$G_IDLE$RSTB idle  "
+    [[ "$states" == *" ready "* ]] && legend+="$C_READY$G_READY$RSTB ready  "
     [[ "$states" == *" ask "* ]] && legend+="$C_ASK$G_ASK$RSTB waiting  "
     [[ "$states" == *" wait "* ]] && legend+="$C_WAIT$G_WAIT$RSTB timer  "
     [[ "$states" == *" parked "* ]] && legend+="$C_PARKED$G_PARKED$RSTB parked  "
@@ -1012,7 +1063,7 @@ render_status() {
     printf '%s\n' "$pane_statuses" | awk -v sep="$sep" -v blink=$(( n % 2 )) '
         BEGIN {
             ESC = sprintf("%c", 27); rst = ESC "[0m"
-            run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; idle_c = ENVIRON["C_IDLE"]
+            run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; ready_c = ENVIRON["C_READY"]
             ask_c = ENVIRON["C_ASK"]; wait_c = ENVIRON["C_WAIT"]; parked_c = ENVIRON["C_PARKED"]
             dead_c = ENVIRON["C_DEAD"]; stuck_c = ENVIRON["C_STUCK"]
             ask_d = ESC "[2;31m"
@@ -1024,7 +1075,7 @@ render_status() {
             if (state == "running") cr++
             else if (state == "stuck") cs++
             else if (state == "done") ck++
-            else if (state == "idle") ci++
+            else if (state == "ready") ce++
             else if (state == "ask") ca++
             else if (state == "wait") cw++
             else if (state == "parked") cp++
@@ -1032,13 +1083,13 @@ render_status() {
         }
         END {
             # attention first: stuck and ask lead, the rest follows the old
-            # running-done-idle order
+            # running-done-ready order
             out = ""
             if (cs) out = out stuck_c ENVIRON["G_STUCK"] " " cs rst " "
             if (ca) out = out (blink ? ask_d : ask_c) ENVIRON["G_ASK"] " " ca rst " "
             if (cr) out = out run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : "⣽") " " cr rst " "
             if (ck) out = out done_c ENVIRON["G_DONE"] " " ck rst " "
-            if (ci) out = out idle_c ENVIRON["G_IDLE"] " " ci rst " "
+            if (ce) out = out ready_c ENVIRON["G_READY"] " " ce rst " "
             if (cw) out = out wait_c ENVIRON["G_WAIT"] " " cw rst " "
             if (cp) out = out parked_c ENVIRON["G_PARKED"] " " cp rst " "
             if (cd) out = out dead_c ENVIRON["G_DEAD"] " " cd rst " "
@@ -1275,14 +1326,14 @@ case "$mode" in
         flt="$(state_filter)"
         # every state the renderer can draw, attention first and in the same
         # order the status segment counts them: all → stuck → ask → running →
-        # done → idle → wait → parked → dead → all
+        # done → ready → wait → parked → dead → all
         case "$flt" in
             "")         next_flt="stuck" ;;
             "stuck")    next_flt="ask" ;;
             "ask")      next_flt="running" ;;
             "running")  next_flt="done" ;;
-            "done")     next_flt="idle" ;;
-            "idle")     next_flt="wait" ;;
+            "done")     next_flt="ready" ;;
+            "ready")    next_flt="wait" ;;
             "wait")     next_flt="parked" ;;
             "parked")   next_flt="dead" ;;
             "dead")     next_flt="" ;;

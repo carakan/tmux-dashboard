@@ -64,14 +64,14 @@ ops:0.0
 # nothing on plain panes; merge marker on single-pane windows
 assert_contains "session line bold with counts" "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽ 1\033[0m')" "$STDIN"
 assert_contains "ops session shows its counts" \
-    "$(printf '\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[32m○ 1\033[0m')" "$STDIN"
+    "$(printf '\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[32m󰐊 1\033[0m')" "$STDIN"
 assert_contains "running agent pane carries spinner" "claude $(printf '\033[1;33m⣽\033[0m')" "$STDIN"
-assert_contains "idle agent pane renders an idle circle" "claude $(printf '\033[32m○\033[0m')" "$STDIN"
+assert_contains "ready agent pane renders the ready icon" "claude $(printf '\033[32m󰐊\033[0m')" "$STDIN"
 # the pane you came from (the most recently used pane that is not the current
 # one) is marked, so the merge marker is followed by the marker, not the pane
 assert_contains "single-pane window merged with its pane" "$(printf '\033[2m ─ \033[0m\033[1;33m\357\201\240\033[0m htop')" "$STDIN"
 line=$(printf '%s\n' "$STDIN" | grep 'htop')
-[[ "$line" != *"⣽"* && "$line" != *"✓"* && "$line" != *"○"* ]] \
+[[ "$line" != *"⣽"* && "$line" != *"✓"* && "$line" != *"󰐊"* ]] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   non-agent pane has no state glyph"; } \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL non-agent pane got a state glyph"; }
 
@@ -85,9 +85,9 @@ assert_contains "subprocess list capped with count" "└ +4 subprocesses" "$STDI
 child=$(printf '%s\n' "$STDIN" | grep 'node server.js' | head -1)
 assert_eq "subprocess line targets its pane" "dev:2.3" "$(printf '%s' "$child" | cut -d"$sep" -f1)"
 # %5's tmux command is node — the interpreter rule names the pane claude and
-# still infers idle from its (empty-output) capture
+# the pane is long idle (old output): it reads ready
 line=$(printf '%s\n' "$STDIN" | grep 'ops-wt')
-assert_contains "wrapper agent shown under its own name" "claude $(printf '\033[32m○\033[0m')" "$line"
+assert_contains "wrapper agent shown under its own name" "claude $(printf '\033[32m󰐊\033[0m')" "$line"
 # state flags carry their own colors inside the dim detail: active ● bold
 # green, zoomed 󰩨 bold magenta
 line=$(printf '%s\n' "$STDIN" | grep 'w3')
@@ -274,13 +274,13 @@ assert_contains "session line counts timed waits" \
     "$(printf '\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[36m⏳ 1\033[0m')" "$STDIN8B"
 
 # The legend follows the list the filter leaves on screen: a wait-only tree
-# must not advertise busy or idle glyphs it cannot show.
+# must not advertise busy or ready glyphs it cannot show.
 stub_fzf_pick "$SANDBOX/fzf-dump-8c"
 HOME="$SANDBOX" TMUX_FZF_PANE_STATE=wait TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV8C=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-8c")
 assert_contains "filtered legend keeps the visible state" \
     "$(printf '\033[36m⏳\033[0m timer')" "$ARGV8C"
-grep -q '⣽\|✓ done\|○ idle\|⏸ parked' <<< "$ARGV8C" \
+grep -q '⣽\|✓ done\|󰐊 ready\|⏸ parked' <<< "$ARGV8C" \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL filtered legend advertises states off screen"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   filtered legend hides states off screen"; }
 rm -rf "$TAS"
@@ -292,7 +292,7 @@ stub_fzf_pick "$SANDBOX/fzf-dump-4"
 FLAT4=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-4")
 assert_contains "kill uses the flat list" "dev:2.2: htop $(printf '\033[2m· ~/d/authservice [80x24]\033[0m')" "$FLAT4"
 assert_contains "flat list names the wrapped agent" "dev:2.3: claude $(printf '\033[1;33m⣽\033[0m')" "$FLAT4"
-assert_contains "flat list carries the idle state" "ops:0.1: claude $(printf '\033[32m○\033[0m')" "$FLAT4"
+assert_contains "flat list carries the ready state" "ops:0.1: claude $(printf '\033[32m󰐊\033[0m')" "$FLAT4"
 
 # path styles: fish (default) shortens every directory but the last to one
 # character; full keeps the path verbatim; basename keeps only the project dir
@@ -327,7 +327,7 @@ stub_fzf_pick "$SANDBOX/fzf-dump-12"
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV12=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-12" | sed '$d')
 assert_contains "legend explains the running glyph" "$(printf '\033[1;33m⣽\033[0m busy')" "$ARGV12"
-assert_contains "legend explains the idle glyph" "$(printf '\033[32m○\033[0m idle')" "$ARGV12"
+assert_contains "legend explains the ready glyph" "$(printf '\033[32m󰐊\033[0m ready')" "$ARGV12"
 assert_contains "legend marks the current pane" "$(printf '\033[1;32m●\033[0m current')" "$ARGV12"
 assert_contains "legend marks zoomed windows" "$(printf '\033[1;35m󰩨\033[0m zoomed')" "$ARGV12"
 STDIN12=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-12" | sed 1d)
