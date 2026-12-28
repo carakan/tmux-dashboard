@@ -62,6 +62,14 @@ Ordering/navigation invariants restored:
 - Live: real fzf in a scratch tmux session with the real `ctrl-x` bind chain —
   header changed from `(all)` to `(stuck)` … `(running)` and the legend
   followed the panes left on screen.
+- `test/compare-panel.sh [ref] [query]` — the live before/after harness used
+  for the audit: runs `scripts/pane.sh switch` from a git-archive of `ref`
+  and from the working tree against the real tmux server, captures the list,
+  argv, header, binds and MRU ordering (fzf replaced by a recorder shim that
+  cancels, so nothing is switched), then replays the captured argv into real
+  fzf inside a scratch tmux server sized like the popup for a live screen
+  capture. `./test/compare-panel.sh b146048 omp` prints both trees, the diff,
+  the target order, header/binds, the filtered picks views and both renders.
 
 ## Remaining tasks (backlog, not done)
 
