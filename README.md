@@ -735,4 +735,4 @@ no-eval invariant (user-facing options must stay data, never shell input).
 
 # License
 
-Other code is distributed under [MIT](./LICENSE) && [Anti-996](./Anti-996-LICENSE).
+[MIT](./LICENSE). Copyright (c) 2019 Sainnhepark; upstream attribution is kept in the license file.

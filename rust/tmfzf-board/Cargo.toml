@@ -3,6 +3,7 @@ name = "tmfzf-board"
 version = "0.1.0"
 edition = "2024"
 description = "Optional Rust/ratatui live agent board for tmux-fzf"
+license = "MIT"
 
 [dependencies]
 crossterm = "0.29.0"
