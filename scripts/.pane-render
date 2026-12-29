@@ -327,7 +327,7 @@ omp_derive() { # omp_derive <jsonl>
                 tc_id = ""; tc_name = ""; tc_intent = ""
                 if (match(rest, /"id":"[^"]*"/)) tc_id = substr(rest, RSTART + 6, RLENGTH - 7)
                 if (match(rest, /"name":"[^"]*"/)) tc_name = substr(rest, RSTART + 8, RLENGTH - 9)
-                if (match(rest, /"intent":"[^"]*"/)) tc_intent = substr(rest, RSTART + 10, RLENGTH - 10)
+                if (match(rest, /"intent":"[^"]*"/)) tc_intent = substr(rest, RSTART + 10, RLENGTH - 11)
                 last_name = tc_name; last_intent = tc_intent
                 # an ask tool call is the question the agent puts to you: it
                 # stays pending until a tool result carries its id back
@@ -343,7 +343,7 @@ omp_derive() { # omp_derive <jsonl>
                 if (index($0, "\"toolName\":\"todo\"") > 0) {
                     doing = ""
                     if (match($0, /"content":"[^"]*","status":"in_progress"/))
-                        doing = substr($0, RSTART + 11, RLENGTH - 34)
+                        doing = substr($0, RSTART + 11, RLENGTH - 35)
                 }
             }
         }
