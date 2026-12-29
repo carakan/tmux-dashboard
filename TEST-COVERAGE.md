@@ -77,6 +77,12 @@ test/run.sh rust                              # bash<->rust parity case
   `PATH="/usr/bin:$PATH" test/run.sh main-tmux` reports `cases: 1 passed,
   0 failed`; the full suite was not re-run (the other 30 cases were already
   0-failed).
+- **Update (G4 fixed, 2026-12-29):** the new `test/cases/session-preview.t.sh`
+  adds 18 checks (all ok), so the totals become **32 cases / 572 checks, 0
+  failed** (554 + 18). Verified directly: `bash test/cases/session-preview.t.sh`
+  exits 0 and `PATH="/usr/bin:$PATH" test/run.sh session-preview` reports
+  `cases: 1 passed, 0 failed`; the full suite was not re-run (the other 31
+  cases were already 0-failed).
 - Check counts come from each case's `finish` summary. Note: a few checks are
   grouped — e.g. `no-eval.t.sh` counts 10 per-file "sources .envs" assertions
   but prints one `ok` line for them ("grouped as one"), so printed `ok` lines
@@ -100,7 +106,7 @@ test; *no test* = neither.
 | `scripts/.pane-render` | pane.t.sh; state-filter.t.sh; state-lifecycle.t.sh; spinner.t.sh; ui.t.sh; omp-adapter.t.sh; agent-hub.t.sh; rust.t.sh; agent-nav.t.sh (indirect); tasks.t.sh (indirect) | direct: `refresh`/`agents`/`flat`/`status`/`snapdump`/`auto`/`tick`/`cycle` subcommands across those cases; indirect: agent-nav.t.sh → `agent-nav.sh:26`, tasks.t.sh → `tasks.sh:78` → `agent-tasks.sh:91` | covered (widest surface) |
 | `scripts/.preview` | pane.t.sh; envs.t.sh | direct (pane.t.sh:413-418 runs it on a tree line, a flat line, `[cancel]`); envs.t.sh asserts `.envs` builds `--preview "$REPO_ROOT/scripts/.preview {}"` | covered |
 | `scripts/.preview-full` | preview.t.sh | direct (alt-v bridge: records selection file, popup launch, later press retargets, lock reuse) — the popup-launch check FAILed on this machine until G3 was fixed 2026-12-29 (portable launch: `setsid` only when the binary exists) | covered |
-| `scripts/.preview-session` | — | built by `.envs:47` into `TMUX_FZF_PREVIEW_SESSION_OPTIONS`, consumed by `session.sh:50`, but no case asserts the array or the script's output (envs.t.sh has no session assertion; session.t.sh has no preview assertion) | no test |
+| `scripts/.preview-session` | session-preview.t.sh | direct (delegates to `.preview` verbatim: session header line, bare name, tree line resolved before the unit separator, `[cancel]`/`[current]` exit 0 with no capture); `.envs` builds `TMUX_FZF_PREVIEW_SESSION_OPTIONS` (default preview command + alt-v bind; `PREVIEW=0` and compact clients drop `--preview`, keep the bind); `session.sh` switch/link pickers pass the array to fzf | covered |
 | `scripts/.preview-watch` | preview.t.sh | direct (renders pane; closes on `q`/Esc, missing selection file, closed stdin, dead picker) | covered |
 | `scripts/.revive-record` | revive.t.sh | direct (revive.t.sh:20,21,28 invoke it; asserts agent exits recorded, kind/path carried, unrecognised command marked in sidecar); the `pane-exited` hook that installs it (main.tmux:66-69) is untested | covered |
 | `scripts/.status` | status.t.sh; rust.t.sh | direct (status.t.sh:11,24,30: per-state counts, only-present states, fixed order); rust.t.sh asserts `TMUX_FZF_NO_RUST=1` fallback renders the same segment | covered |
@@ -125,10 +131,9 @@ test; *no test* = neither.
 | `scripts/tasks.sh` | tasks.t.sh | direct (registry of long-running commands with live state; picker focuses/restarts/removes via two fzf prompts) | covered |
 | `scripts/window.sh` | window.t.sh | direct (link/move through merged branch, current-window exclusion, kill/rename/swap/switch dispatch, `[current]` replacement, `TMUX_FZF_WINDOW_FORMAT`) | covered |
 
-Summary: 30 of 31 entries covered behaviourally; only
-`scripts/.preview-session` has no test. `no-eval.t.sh` adds a static layer
-over `main.sh` + `scripts/*.sh` (the glob misses the dotfile helpers): no
-`eval` of user options, the removed `TMUX_FZF_OPTIONS`/`TMUX_FZF_BIN` knobs
+Summary: 31 of 31 entries covered behaviourally. `no-eval.t.sh` adds a static
+layer over `main.sh` + `scripts/*.sh` (the glob misses the dotfile helpers):
+no `eval` of user options, the removed `TMUX_FZF_OPTIONS`/`TMUX_FZF_BIN` knobs
 stay gone, the 10 listed entry points source `.envs`, and preview options are
 always expanded as arrays. (All 20 `scripts/*.sh` do source `.envs`; no-eval
 checks 10 of them — G7.)
@@ -163,6 +168,7 @@ without `finish` were counted by running them individually).
 | revive.t.sh | 8 | Agent pane exits recorded via `.revive-record`; picker lists newest and relaunches (claude `--continue`, codex resume picker, fresh otherwise); original session reused when it exists; rust/bash parity. |
 | rust.t.sh | 13 | Rust migration contract (see section 5). |
 | search.t.sh | 13 | Cross-pane scrollback search: first frame carries the tagged capture of every pane, query re-greps the capture keeping only matches, pick switches client and searches forward in copy mode; `--gen` frame shapes. |
+| session-preview.t.sh | 18 | `.preview-session` delegates to `.preview` verbatim (session header line, bare name, tree line resolved before the unit separator; `[cancel]`/`[current]` exit 0 with no capture); `.envs` builds `TMUX_FZF_PREVIEW_SESSION_OPTIONS` (default preview command + alt-v bind; `PREVIEW=0` and compact clients drop `--preview`, keep the bind); `session.sh` switch/link pickers pass the array to fzf. **G4 fixed 2026-12-29: all 18 checks pass; the case exits 0.** |
 | session.t.sh | 15 | Current-session exclusion, action dispatch, detach attached-only filter, `[current]` replacement for names containing `/` and `&`. |
 | spinner.t.sh | 6 | Spinner vocabulary: full omp braille frame set (⠇⠋⠙⠸⡆⢰⣄⣠) and plugin frames rotate a pane to running; frozen-frame demotion holds; current-pane annotation animates on the tick. |
 | state-filter.t.sh | 26 | `TMUX_FZF_PANE_STATE` filters tree and pickable rows to listed states; ctrl-x cycles the filter in the switch picker; cycle file beats environment; flat list and status counts stay unfiltered. |
@@ -296,6 +302,16 @@ into `TMUX_FZF_PREVIEW_SESSION_OPTIONS`, consumed at scripts/session.sh:50,
 but no case asserts the array (envs.t.sh contains no session assertion) or
 the script's output. The session picker's preview path is the only preview
 shape with zero coverage.
+
+**Fixed 2026-12-29:** new `test/cases/session-preview.t.sh` (18 checks):
+`.preview-session` delegates to `.preview` with the argument verbatim (session
+header line, bare name, tree line resolved to the target before the unit
+separator, `[cancel]`/`[current]` exit 0 with no capture); `.envs` builds
+`TMUX_FZF_PREVIEW_SESSION_OPTIONS` (default preview command + alt-v bind;
+`TMUX_FZF_PREVIEW=0` and compact clients drop `--preview`, keep the bind);
+the `session.sh` switch and link pickers pass the array to fzf. Verified:
+`bash test/cases/session-preview.t.sh` exits 0; `test/run.sh session-preview`
+reports `cases: 1 passed, 0 failed`.
 
 G5. **`pane.sh` actions `break`, `swap`, `layout`, `resize` untested** —
 pane.t.sh (+ state-filter/state-lifecycle) invoke only `switch` (37×),
