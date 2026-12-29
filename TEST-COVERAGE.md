@@ -71,6 +71,12 @@ test/run.sh rust                              # bash<->rust parity case
   Re-verified: `test/cases/preview.t.sh` exits 0 (12 checks) and
   `test/run.sh preview` reports `cases: 1 passed, 0 failed`; the full suite
   was not re-run (the other 29 cases were already 0-failed).
+- **Update (G1 fixed, 2026-12-29):** the new `test/cases/main-tmux.t.sh` adds
+  21 checks (all ok), so the totals become **31 cases / 554 checks, 0 failed**
+  (533 + 21). Verified directly: `bash test/cases/main-tmux.t.sh` exits 0 and
+  `PATH="/usr/bin:$PATH" test/run.sh main-tmux` reports `cases: 1 passed,
+  0 failed`; the full suite was not re-run (the other 30 cases were already
+  0-failed).
 - Check counts come from each case's `finish` summary. Note: a few checks are
   grouped — e.g. `no-eval.t.sh` counts 10 per-file "sources .envs" assertions
   but prints one `ok` line for them ("grouped as one"), so printed `ok` lines
@@ -88,7 +94,7 @@ test; *no test* = neither.
 | Script | Exercised by | How | Status |
 |---|---|---|---|
 | `main.sh` | menumain.t.sh; ui.t.sh; no-eval.t.sh | direct (runs `main.sh` with stubs: footer, cancel feedback, usage log, quota header present/absent, dispatch to `scripts/session.sh` incl. sub-action); static (sources `.envs`, no-eval grep) | covered |
-| `main.tmux` | — (agent-nav.t.sh mentions it in a comment only) | not executed by any case; bindings, MRU/revive hooks, `set-environment -g TMUX_FZF_DIR` untested (main.tmux:33-77) | no test |
+| `main.tmux` | main-tmux.t.sh | direct (runs the real `main.tmux` against a dedicated knob-driven `tmux` stub: plugin-dir resolution order — global env over the shell env var, shell fallback, `$HOME` default; the unconditional `set-environment -g TMUX_FZF_DIR`; the default `F` launch bind carrying `TMUX_FZF_CLIENT{,_WIDTH,_HEIGHT}` + `main.sh`; `TMUX_FZF_LAUNCH_KEY` from global or shell env; `M-k`/`M-j` agent-nav binds; per-event MRU hook guards incl. re-source idempotence; the `pane-exited` revive guard; old-tmux set-hook failure stays exit 0 and quiet) | covered |
 | `scripts/.envs` | envs.t.sh; preview.t.sh | direct (sources it, asserts `FZF_DEFAULT_OPTS` construction: desktop geometry, preview command, user-option ordering, compact-client detection at 82x42 / short-wide / non-numeric, `TMUX_FZF_PREVIEW=0`); preview.t.sh asserts the option arrays (alt-v bind survives `PREVIEW=0`, fold width) | covered |
 | `scripts/.menu-gen` | menumain.t.sh | direct (run with `TMUX_FZF_MENU_CATALOG`, empty query and `FZF_QUERY=detach`); also indirect through `main.sh` runs | covered |
 | `scripts/.pane-render` | pane.t.sh; state-filter.t.sh; state-lifecycle.t.sh; spinner.t.sh; ui.t.sh; omp-adapter.t.sh; agent-hub.t.sh; rust.t.sh; agent-nav.t.sh (indirect); tasks.t.sh (indirect) | direct: `refresh`/`agents`/`flat`/`status`/`snapdump`/`auto`/`tick`/`cycle` subcommands across those cases; indirect: agent-nav.t.sh → `agent-nav.sh:26`, tasks.t.sh → `tasks.sh:78` → `agent-tasks.sh:91` | covered (widest surface) |
@@ -119,8 +125,8 @@ test; *no test* = neither.
 | `scripts/tasks.sh` | tasks.t.sh | direct (registry of long-running commands with live state; picker focuses/restarts/removes via two fzf prompts) | covered |
 | `scripts/window.sh` | window.t.sh | direct (link/move through merged branch, current-window exclusion, kill/rename/swap/switch dispatch, `[current]` replacement, `TMUX_FZF_WINDOW_FORMAT`) | covered |
 
-Summary: 29 of 31 entries covered behaviourally; `main.tmux` and
-`scripts/.preview-session` have no test. `no-eval.t.sh` adds a static layer
+Summary: 30 of 31 entries covered behaviourally; only
+`scripts/.preview-session` has no test. `no-eval.t.sh` adds a static layer
 over `main.sh` + `scripts/*.sh` (the glob misses the dotfile helpers): no
 `eval` of user options, the removed `TMUX_FZF_OPTIONS`/`TMUX_FZF_BIN` knobs
 stay gone, the 10 listed entry points source `.envs`, and preview options are
@@ -142,6 +148,7 @@ without `finish` were counted by running them individually).
 | copy-mode.t.sh | 18 | Picker lists `[cancel]` first, records under "copymode" MRU, runs `send-keys -X <target>` where target is the pick's first word; cancel/empty send nothing; MRU end-to-end. |
 | envs.t.sh | 11 | `.envs` option construction: desktop geometry + `:follow` default first, user options last; compact-client detection (82x42 phone, wide-but-short, non-numeric fallback); `TMUX_FZF_PREVIEW=0` drops the split but keeps the alt-v fullscreen bind. |
 | keybinding.t.sh | 7 | `[cancel]` prepend, copy-mode trigger condition, field-stripping that turns a list-keys row into the command tmux runs. |
+| main-tmux.t.sh | 21 | main.tmux TPM entry point: plugin-dir resolution order (global env overrides the shell env var; shell env fallback; `$HOME` default), the unconditional `set-environment -g TMUX_FZF_DIR`, the default `F` launch bind with client geometry + `main.sh`, `TMUX_FZF_LAUNCH_KEY` overrides (global and shell), `M-k`/`M-j` binds, per-event MRU hook guards incl. re-source idempotence, the `pane-exited` revive guard, exit 0 + silence when the pane-exited set-hook fails. |
 | menu.t.sh | 9 | `TMUX_FZF_MENU` pair parsing (choices only reach fzf), regex-safe command lookup, direct tmux execution, popup branch. |
 | menumain.t.sh | 18 | `main.sh` launcher menu: most-used footer at the bottom, cancellation feedback, usage log; `.menu-gen` catalog expansion on query; pick dispatches `scripts/session.sh` (and `… detach` sub-action). |
 | mru.t.sh | 16 | MRU bookkeeping: per-namespace append-only logs, recency suggestions, prune walk, legacy single-argument form, rust/awk parity for delegated subcommands. |
@@ -230,6 +237,18 @@ agent-nav.t.sh:2 only mentions it in
 a comment. A broken binding or hook guard would ship unnoticed. A stub-`tmux`
 case asserting the emitted `bind-key`/`set-hook`/`set-environment` lines
 (including the re-source idempotence guards) would close this.
+
+**Fixed 2026-12-29:** `test/cases/main-tmux.t.sh` executes the real
+`main.tmux` against a dedicated knob-driven `tmux` stub (21 checks, all ok)
+and asserts: the plugin-dir resolution order (global env overrides the shell
+env var, shell env fallback, `$HOME/.tmux/plugins/tmux-fzf` default); the
+unconditional `set-environment -g TMUX_FZF_DIR`; the default `F` launch bind
+carrying `TMUX_FZF_CLIENT{,_WIDTH,_HEIGHT}` and `main.sh`;
+`TMUX_FZF_LAUNCH_KEY` from global or shell env replacing the key; the `M-k` /
+`M-j` agent-nav binds; the per-event MRU hook guards (set when absent, not
+re-set when the hook survives, nothing set when both survive); the
+`pane-exited` revive guard; and exit 0 with no output when the pane-exited
+set-hook fails (old tmux).
 
 G2. **Three cases never call `finish`, so internal FAILs don't fail them** —
 `prompts.t.sh`, `preview.t.sh`, `review.t.sh` end without a `finish` call;
