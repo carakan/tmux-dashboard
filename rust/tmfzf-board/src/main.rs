@@ -39,6 +39,7 @@ struct Agent {
     path: String,
     kind: String,
     state: String,
+    detail: String,
 }
 
 struct Buf {
@@ -348,21 +349,41 @@ fn awk_after_last<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
     }
 }
 
-/// The content of the first todo task whose status is in_progress — the awk
-/// `"content":"[^"]*","status":"in_progress"` match, first occurrence.
-fn in_progress_task(line: &str) -> Option<String> {
+/// One todo toolResult's plan: the first in_progress task, and the done vs
+/// total task counts across every phase — the awk scan of
+/// `"content":"[^"]*","status":"[a-z_]*"` pairs, first occurrence wins.
+fn todo_progress(line: &str) -> (Option<String>, usize, usize) {
     let cp = "\"content\":\"";
-    let tail = "\",\"status\":\"in_progress\"";
-    let mut from = 0;
-    while let Some(p) = line.get(from..)?.find(cp) {
-        let start = from + p + cp.len();
-        let q = line[start..].find('"')?;
-        if line[start + q..].starts_with(tail) {
-            return Some(line[start..start + q].to_string());
+    let sep = "\",\"status\":\"";
+    let mut doing: Option<String> = None;
+    let mut done = 0usize;
+    let mut total = 0usize;
+    let mut rest = line;
+    while let Some(p) = rest.find(cp) {
+        let start = p + cp.len();
+        let Some(q) = rest[start..].find('"') else { break };
+        let content = &rest[start..start + q];
+        let after = &rest[start + q..];
+        // the awk regex requires the status field right behind the content
+        if let Some(after_sep) = after.strip_prefix(sep) {
+            total += 1;
+            // the awk status run is [a-z_]*: it stops at the first character
+            // outside that class, quotes included
+            let status: String = after_sep
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .collect();
+            if status == "done" {
+                done += 1;
+            } else if status == "in_progress" && doing.is_none() {
+                doing = Some(content.to_string());
+            }
+            rest = after_sep;
+        } else {
+            rest = &rest[start..];
         }
-        from = start;
     }
-    None
+    (doing, done, total)
 }
 
 /// The omp transcript adapter: the same derivation as the bash half's awk —
@@ -381,6 +402,8 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
     let mut asked = false;
     let mut answered = false;
     let mut doing = String::new();
+    let mut tdone = 0usize;
+    let mut ttotal = 0usize;
     let mut last_name = String::new();
     let mut last_intent = String::new();
     for line in text.lines() {
@@ -442,9 +465,14 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
                 }
             }
             // the newest todo result carries the current list: its first
-            // in_progress task is the work the agent is doing right now
+            // in_progress task is the work the agent is doing right now,
+            // and the tasks across its phases are the plan the progress
+            // bar counts (done vs total)
             if line.contains("\"toolName\":\"todo\"") {
-                doing = in_progress_task(line).unwrap_or_default();
+                let (task, dn, tot) = todo_progress(line);
+                doing = task.unwrap_or_default();
+                tdone = dn;
+                ttotal = tot;
             }
         }
     }
@@ -477,6 +505,19 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
     };
     // trim and clip like the awk END block
     d = d.trim_matches(|c| c == ' ' || c == '\t').to_string();
+    // a working pane whose transcript carries a todo list states its plan
+    // progress: the bar and the done/total counts ride in front of the
+    // current task, inside the detail, so a v1/v2 reader that splits at the
+    // first separator keeps working. No list, or no task text to hang it on:
+    // no bar.
+    if state == "working" && ttotal > 0 && !d.is_empty() {
+        let filled = ((tdone as f64 * 4.0 / ttotal as f64) + 0.5) as usize;
+        let mut bar = String::new();
+        for bi in 0..4usize {
+            bar.push_str(if bi < filled { "\u{25b0}" } else { "\u{25b1}" });
+        }
+        d = format!("{bar} {tdone}/{ttotal} {d}");
+    }
     if d.len() > 200 {
         let mut end = 200;
         while end > 0 && !d.is_char_boundary(end) {
@@ -848,6 +889,7 @@ fn print_snapshot() -> io::Result<()> {
             std::env::temp_dir().join(format!("tmux-fzf-snap-cache.{}", std::process::id()))
         });
     let mut pane_statuses: Vec<String> = Vec::new();
+    let mut pane_details: Vec<String> = Vec::new();
     for row in &rows {
         if row.len() < 10 {
             continue;
@@ -930,7 +972,10 @@ fn print_snapshot() -> io::Result<()> {
                         // append inside the same second moves the size, and
                         // the cache must not serve the older parse
                         let tsize = std::fs::metadata(&tr).map(|m| m.len()).unwrap_or(0);
-                        let ckey = format!("{tmt} {tsize}");
+                        // the key carries the derive version: a memo written
+                        // before the progress bar must not serve a detail
+                        // without it
+                        let ckey = format!("v2 {tmt} {tsize}");
                         let mut derived: Option<(String, String)> = None;
                         if let Ok(text) = std::fs::read_to_string(&cf) {
                             let mut it = text.lines();
@@ -977,6 +1022,14 @@ fn print_snapshot() -> io::Result<()> {
                                 "ask" | "wait" | "done" => st.clone(),
                                 _ => String::new(),
                             };
+                            // the derived detail rides to the lists with
+                            // the state it describes: one v2 contract
+                            if !state.is_empty() && !de.is_empty() {
+                                pane_details.push(format!(
+                                    "{pid}{sep}{}",
+                                    trunc_detail(&de, DETAIL_W)
+                                ));
+                            }
                             // the transcript's last write is the finish
                             // instant: a done pair ages out on its own
                             if state == "done" {
@@ -996,9 +1049,11 @@ fn print_snapshot() -> io::Result<()> {
                     let status_file =
                         tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
                     // a v2 sidecar carries state<US>detail; the word before
-                    // the separator is the state (a v1 word has none)
-                    let status = std::fs::read_to_string(&status_file)
-                        .unwrap_or_default()
+                    // the separator is the state (a v1 word has none), and
+                    // the detail rides to the lists with it
+                    let status_text = std::fs::read_to_string(&status_file)
+                        .unwrap_or_default();
+                    let status = status_text
                         .split(SEPU)
                         .next()
                         .unwrap_or_default()
@@ -1015,6 +1070,20 @@ fn print_snapshot() -> io::Result<()> {
                                 state = "done".into();
                             }
                             _ => {}
+                        }
+                        if !state.is_empty() {
+                            if let Some(pos) = status_text.find(SEPU) {
+                                // command substitution strips the trailing
+                                // newlines on the bash side; match that
+                                let det =
+                                    status_text[pos + SEPU.len_utf8()..].trim_end_matches('\n');
+                                if !det.is_empty() {
+                                    pane_details.push(format!(
+                                        "{pid}{sep}{}",
+                                        trunc_detail(det, DETAIL_W)
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -1171,6 +1240,7 @@ fn print_snapshot() -> io::Result<()> {
         ("PANES", &panes_raw_lines(&panes_raw)),
         ("AGENTS", &agent_rows),
         ("STATUS", &pane_statuses),
+        ("DETAIL", &pane_details),
         ("GIT", &git_badges),
     ] {
         if items.is_empty() {
@@ -1589,6 +1659,9 @@ fn parse_agents(text: &str) -> Option<Vec<Agent>> {
             path: f[2].into(),
             kind: f[3].into(),
             state: f[4].into(),
+            // the published detail is the ninth field, empty when the pane
+            // has none; an older contract line simply has none
+            detail: f.get(8).copied().unwrap_or("").into(),
         });
     }
     Some(v)
@@ -1871,6 +1944,28 @@ fn print_segment() -> io::Result<()> {
         out.push_str("\u{1b}[0m ");
     }
     out.truncate(out.trim_end().len());
+    // the detail of the most attention-worthy agent with one follows the
+    // counts, dim: the status bar says what the agent you should look at
+    // first actually needs — the same selection the awk renderer makes
+    const PRIO: [&str; 8] = ["stuck", "ask", "running", "done", "ready", "wait", "parked", "dead"];
+    let mut bestp = usize::MAX;
+    let mut bestd = "";
+    for a in &agents {
+        if a.detail.is_empty() {
+            continue;
+        }
+        if let Some(pr) = PRIO.iter().position(|s| *s == a.state) {
+            if pr < bestp {
+                bestp = pr;
+                bestd = &a.detail;
+            }
+        }
+    }
+    if !bestd.is_empty() {
+        out.push_str(" \u{1b}[2m");
+        out.push_str(bestd);
+        out.push_str("\u{1b}[0m");
+    }
     print!("{out}");
     Ok(())
 }
@@ -2130,7 +2225,7 @@ fn print_status() -> io::Result<()> {
     let c = counts(&agents);
     println!("{} stuck  {} running  {} asking  {} ready", c[0], c[1], c[2], c[3]);
     for a in &agents {
-        println!("{} {} {} {}", a.target, a.kind, a.state, a.path);
+        println!("{} {} {} {} {}", a.target, a.kind, a.state, a.detail, a.path);
     }
     Ok(())
 }
@@ -2142,6 +2237,23 @@ fn print_status() -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 const SEPU: char = '\x1f';
+
+/// The published detail is cut to this width before it reaches the lists —
+/// the bash half cuts to the same width (detail_w) so both snapshots agree
+/// byte for byte.
+const DETAIL_W: usize = 40;
+
+/// tmux_fzf_trunc, ported: cut to width characters and mark the cut with an
+/// ellipsis, so a truncated row never passes for a whole one.
+fn trunc_detail(s: &str, w: usize) -> String {
+    if s.chars().count() > w {
+        let mut out: String = s.chars().take(w).collect();
+        out.push('…');
+        out
+    } else {
+        s.to_string()
+    }
+}
 
 fn cache_home() -> std::path::PathBuf {
     std::env::var("XDG_CACHE_HOME")
@@ -2165,7 +2277,7 @@ fn self_snapshot() -> Option<Vec<(String, Vec<String>)>> {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
     for line in text.lines() {
-        if line == "PANES" || line == "AGENTS" || line == "STATUS" || line == "GIT" {
+        if line == "PANES" || line == "AGENTS" || line == "STATUS" || line == "DETAIL" || line == "GIT" {
             blocks.push((line.to_string(), Vec::new()));
             continue;
         }
@@ -2814,12 +2926,21 @@ fn main() -> io::Result<()> {
                         .iter()
                         .map(|a| {
                             let (g, st) = state_style(&a.state, tick);
-                            ListItem::new(Line::from(vec![
+                            let mut spans = vec![
                                 Span::styled(format!(" {} ", a.kind), st.add_modifier(Modifier::BOLD)),
                                 Span::styled(g, st),
-                                Span::styled(format!(" {} ", a.target), st),
-                                Span::styled(a.path.clone(), Style::default().fg(Color::DarkGray)),
-                            ]))
+                            ];
+                            // the published detail rides after the glyph,
+                            // dim: the board says what the agent needs
+                            if !a.detail.is_empty() {
+                                spans.push(Span::styled(
+                                    format!(" {} ", a.detail),
+                                    Style::default().add_modifier(Modifier::DIM),
+                                ));
+                            }
+                            spans.push(Span::styled(format!(" {} ", a.target), st));
+                            spans.push(Span::styled(a.path.clone(), Style::default().fg(Color::DarkGray)));
+                            ListItem::new(Line::from(spans))
                         })
                         .collect();
                     (items, &mut sel)
@@ -3024,8 +3145,8 @@ mod tests {
         // the renamed state must not answer to the old name
         assert_eq!(state_style("idle", 0).0, " ");
         let agents = vec![
-            Agent { target: "%1".into(), path: "/a".into(), kind: "claude".into(), state: "ready".into() },
-            Agent { target: "%2".into(), path: "/b".into(), kind: "omp".into(), state: "done".into() },
+            Agent { target: "%1".into(), path: "/a".into(), kind: "claude".into(), state: "ready".into(), detail: String::new() },
+            Agent { target: "%2".into(), path: "/b".into(), kind: "omp".into(), state: "done".into(), detail: String::new() },
         ];
         assert_eq!(counts(&agents), [0, 0, 0, 1]);
     }
@@ -3121,7 +3242,7 @@ mod tests {
             Some(("ask".to_string(), "Should I push?".to_string()))
         );
         // answered, an open turn whose todo list has a task in progress is
-        // working, and the task names the work
+        // working, and the detail carries the task with the plan progress
         let working = concat!(
             "{\"type\":\"message\",\"id\":\"m3\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_q1\",\"toolName\":\"ask\",\"content\":[]}}\n",
             "{\"type\":\"message\",\"id\":\"m4\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_r1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Running tests\"}]}}\n",
@@ -3129,7 +3250,7 @@ mod tests {
         );
         assert_eq!(
             omp_derive(working),
-            Some(("working".to_string(), "Wire the adapter".to_string()))
+            Some(("working".to_string(), "▱▱▱▱ 0/2 Wire the adapter".to_string()))
         );
         // an open turn without a todo list names the tool that runs
         let tool_action = concat!(
@@ -3159,6 +3280,63 @@ mod tests {
         // does not fire and the capture heuristic owns the pane
         let empty = "{\"type\":\"session\",\"id\":\"t\"}\n";
         assert_eq!(omp_derive(empty), None);
+    }
+
+    #[test]
+    fn the_progress_bar_counts_the_plan_across_phases() {
+        // the counts span every phase of the newest todo result: two done
+        // of five is a quarter-past-half bar in front of the doing task
+        let multi = concat!(
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"todo\",\"arguments\":{}}]}}\n",
+            "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Plan\",\"tasks\":[{\"content\":\"Draft\",\"status\":\"done\"},{\"content\":\"Review\",\"status\":\"done\"},{\"content\":\"Wire the adapter\",\"status\":\"in_progress\"}]},{\"name\":\"Ship\",\"tasks\":[{\"content\":\"Write tests\",\"status\":\"pending\"},{\"content\":\"Push\",\"status\":\"pending\"}]}]},\"content\":[]}}\n",
+        );
+        assert_eq!(
+            omp_derive(multi),
+            Some((
+                "working".to_string(),
+                "▰▰▱▱ 2/5 Wire the adapter".to_string()
+            ))
+        );
+        // a list that is mostly done fills the bar accordingly
+        let nearly = concat!(
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"todo\",\"arguments\":{}}]}}\n",
+            "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Ship\",\"tasks\":[{\"content\":\"Draft\",\"status\":\"done\"},{\"content\":\"Review\",\"status\":\"done\"},{\"content\":\"Ship\",\"status\":\"in_progress\"}]}]},\"content\":[]}}\n",
+        );
+        assert_eq!(
+            omp_derive(nearly),
+            Some(("working".to_string(), "▰▰▰▱ 2/3 Ship".to_string()))
+        );
+        // an all-done list fills the bar; with no task in progress the
+        // tool that runs names the work behind it
+        let all_done = concat!(
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Running tests\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Ship\",\"tasks\":[{\"content\":\"Draft\",\"status\":\"done\"},{\"content\":\"Review\",\"status\":\"done\"}]}]},\"content\":[]}}\n",
+        );
+        assert_eq!(
+            omp_derive(all_done),
+            Some((
+                "working".to_string(),
+                "▰▰▰▰ 2/2 bash · Running tests".to_string()
+            ))
+        );
+        // no todo list: no bar, the tool that runs names the work
+        let no_todo = concat!(
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Running tests\"}]}}\n",
+        );
+        assert_eq!(
+            omp_derive(no_todo),
+            Some(("working".to_string(), "bash · Running tests".to_string()))
+        );
+    }
+
+    #[test]
+    fn the_detail_cut_never_passes_for_a_whole_one() {
+        assert_eq!(trunc_detail("hello", 40), "hello");
+        let long: String = "x".repeat(60);
+        assert_eq!(trunc_detail(&long, 40), format!("{}…", "x".repeat(40)));
+        // character count, not bytes: a wide detail is cut by characters
+        let wide = "問".repeat(50);
+        assert_eq!(trunc_detail(&wide, 40), format!("{}…", "問".repeat(40)));
     }
 
     #[test]

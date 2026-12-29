@@ -79,6 +79,8 @@ JSONL
 out=$(render)
 line=$(line_of "$out" 'ops:0.0')
 assert_contains "an unanswered question reads ask without scraping" "omp $ASK" "$line"
+assert_contains "the question renders on the board row dimmed" \
+    "$(printf '\033[2mShould I push?\033[0m')" "$line"
 assert_eq "the adapter publishes the v2 sidecar with the question" \
     "ask${sep}Should I push?" "$(sidecar4)"
 # the agents contract carries the same published signal, under the omp kind
@@ -88,6 +90,15 @@ assert_eq "the agents contract names the omp kind" \
     "omp" "$(printf '%s\n' "$l4" | cut -d"$sep" -f4)"
 assert_eq "the agents contract reports the adapter's state" \
     "ask" "$(printf '%s\n' "$l4" | cut -d"$sep" -f5)"
+assert_eq "the agents contract carries the published detail" \
+    "Should I push?" "$(printf '%s\n' "$l4" | cut -d"$sep" -f9)"
+# the flat list and the status segment carry the detail the same way
+flat="$("$REPO_ROOT/scripts/.pane-render" flat 2>/dev/null)"
+assert_contains "the flat list carries the published detail" \
+    "Should I push?" "$(printf '%s\n' "$flat" | grep -F 'ops:0.0')"
+seg="$("$REPO_ROOT/scripts/.pane-render" status 2>/dev/null)"
+assert_contains "the status segment leads with the published detail" \
+    "Should I push?" "$seg"
 
 # --- the question answered: an open turn with a todo in progress -----------
 cat >> "$T" <<'JSONL'
@@ -98,8 +109,10 @@ JSONL
 out=$(render)
 line=$(line_of "$out" 'ops:0.0')
 assert_contains "an open turn with a todo in progress reads working" "omp $RUN" "$line"
-assert_eq "the doing task names the work in the detail" \
-    "working${sep}Wire the adapter" "$(sidecar4)"
+assert_eq "the doing task names the work and the plan progress rides with it" \
+    "working${sep}▱▱▱▱ 0/2 Wire the adapter" "$(sidecar4)"
+assert_contains "the progress bar rides the working row" \
+    "▱▱▱▱ 0/2 Wire the adapter" "$line"
 
 # --- the turn ends: done, with the last reply as the detail ----------------
 cat >> "$T" <<'JSONL'
@@ -110,6 +123,8 @@ line=$(line_of "$out" 'ops:0.0')
 assert_contains "a finished turn reads done" "omp $DONE" "$line"
 assert_eq "the last reply names the outcome in the detail" \
     "done${sep}All tests pass. Ready to push." "$(sidecar4)"
+assert_contains "the last reply renders on the board row" \
+    "All tests pass. Ready to push." "$line"
 # the published sidecar is rewritten only when the signal changes: the
 # mtime stays put across renders, so a consumer's done-aging clock is not
 # pinned by the adapter's own re-publish
@@ -131,8 +146,8 @@ JSONL
 out=$(render)
 line=$(line_of "$out" 'ops:0.0')
 assert_contains "a new user message reopens the turn" "omp $RUN" "$line"
-assert_eq "the reopened turn keeps the doing task in the detail" \
-    "working${sep}Wire the adapter" "$(sidecar4)"
+assert_eq "the reopened turn keeps the doing task and the plan progress" \
+    "working${sep}▱▱▱▱ 0/2 Wire the adapter" "$(sidecar4)"
 
 # --- the two halves agree on the adapter's state ----------------------------
 bin="$REPO_ROOT/rust/tmfzf-board/target/release/tmfzf-board"

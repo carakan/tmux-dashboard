@@ -90,7 +90,7 @@ agent_lines() {
     local agents pid target path kind state sess label done total line
     agents="$("$CURRENT_DIR/.pane-render" agents 2>/dev/null)" || return 0
     [ -n "$agents" ] || return 0
-    while IFS="$sep" read -r pid target path kind state parent orch apid; do
+    while IFS="$sep" read -r pid target path kind state parent orch apid detail; do
         [ -n "$pid" ] || continue
         local file="" replay=""
         # the sidecar keys by session and pane id, like the status files:

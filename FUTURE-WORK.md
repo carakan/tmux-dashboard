@@ -109,10 +109,14 @@ per risk first; 13 gates 20.
     omp adapter reads the same todo replay the tasks lines already parse.
     Copy: extend the sidecar contract to a v2 `state<US>detail` written by
    adapters, keep the heuristic as the fallback, and let the board show plan
-   and progress from the detail field. **Open** — the board's plan/progress
-   display is not implemented; the v2 contract and the omp transcript
-   adapter landed with entry 1 (the adapter publishes `state<US>detail`;
-   the detail is parsed by every consumer but not yet rendered).
+   and progress from the detail field. **Partially implemented** — the v2
+   contract and the omp transcript adapter landed with entry 1, and the
+   board now renders the published detail: after the state glyph, dimmed
+   and ellipsis-cut, on the tree, the pickable rows, the flat list and the
+   status segment, and the `working` detail carries a plan-progress
+   mini-bar (`▰▰▱▱ 2/5 task`) counted from the todo result's phases. Open:
+   the adapters for the other agents (claude, opencode, pi) and the
+   `unknown` fallback for unrecognized record types.
 14. **A stuck state with process judgment.** It separates stuck from working:
     a tool call with no result for too long, three tool errors in a row, a
     model gone silent — and a long tool call is judged by its processes: one
@@ -207,8 +211,10 @@ Evaluated and deferred, with reasons:
   gated on 13; the status segment already carries the per-state counts the
   header would otherwise summarize. **Open** — not implemented.
 - **The progress mini-bar** (`miniBar(done, total)` from the plan).
-  Deferred: same gate — it draws the todo replay, which is 13's detail
-  field, not the capture heuristic's. **Open** — not implemented.
+  **Implemented** through entry 13's detail field: the `working` detail
+  carries a `▰▰▱▱ 2/5` bar and the done/total counts, drawn from the todo
+  replay, inside the published detail — a v1/v2 reader that splits at the
+  first separator keeps working.
 - **The PR marker** (`prMark`, open/merged badges). Deferred: it needs a
   `gh` call per repo pane; the git badges here already cover branch and
   dirtiness, which is what the tree shows today. **Open** — not implemented.

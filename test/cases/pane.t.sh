@@ -74,6 +74,11 @@ line=$(printf '%s\n' "$STDIN" | grep 'htop')
 [[ "$line" != *"⣽"* && "$line" != *"✓"* && "$line" != *"󰐊"* ]] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   non-agent pane has no state glyph"; } \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL non-agent pane got a state glyph"; }
+# the capture heuristic publishes no detail: a pane whose state came from
+# the screen shows the glyph and the path, nothing between them
+line=$(printf '%s\n' "$STDIN" | grep 'dev:2.3' | grep 'claude' | head -1)
+assert_contains "heuristic panes carry no published detail" \
+    "$(printf '\033[1;33m⣽\033[0m \033[2m· ')" "$line"
 
 # Subprocesses of the agent pane, listed under it with status marks: sleeping
 # (dim ·), running (▸), a zombie (✝); capped at three plus a count line. The
@@ -283,6 +288,23 @@ assert_contains "filtered legend keeps the visible state" \
 grep -q '⣽\|✓ done\|󰐊 ready\|⏸ parked' <<< "$ARGV8C" \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL filtered legend advertises states off screen"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   filtered legend hides states off screen"; }
+
+# The published detail renders dim after the state glyph, cut to the display
+# width with an ellipsis: a long question cannot stretch the row, and a cut
+# never passes for a whole one.
+stub_fzf_pick "$SANDBOX/fzf-dump-8d"
+# the 8b section left a future wait file on %5: it would outrank the sidecar
+rm -f "$TAS/wait/ops_%5.wait"
+long_detail=$(printf 'x%.0s' $(seq 1 60))
+printf "ask${sep}${long_detail}\n" > "$TAS/panes/ops_%5.status"
+HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN8D=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-8d" | sed 1d)
+cut40=$(printf 'x%.0s' $(seq 1 40))
+assert_contains "the published detail renders cut to the display width" \
+    "$(printf '\033[2m%s…\033[0m' "$cut40")" "$STDIN8D"
+printf '%s\n' "$STDIN8D" | grep -qF "$long_detail" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the long detail was not cut"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the long detail is cut with an ellipsis"; }
 rm -rf "$TAS"
 
 # kill keeps the flat "S:W.P: detail" list (with [current] shortcut); the

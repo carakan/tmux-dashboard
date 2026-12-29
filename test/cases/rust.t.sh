@@ -45,6 +45,19 @@ assert_pair "segment matches under re-skin overrides" \
     "scripts/.pane-render status" "$bin segment"
 unset TMUX_FZF_GLYPH_READY TMUX_FZF_COLOR_ASK
 
+# 1b. a published detail rides the segment in both halves: the leading
+#     agent's detail follows the counts, cut to the display width alike
+mkdir -p "$HOME/.cache/tmux-agent-status/panes"
+cutw=$(printf 'w%.0s' $(seq 1 40))
+printf "working"$'\x1f'"%s\n" "$(printf 'w%.0s' $(seq 1 50))" \
+    > "$HOME/.cache/tmux-agent-status/panes/dev_%3.status"
+seg="$(scripts/.pane-render status 2>/dev/null)"
+assert_contains "the segment carries the cut published detail" \
+    "$(printf '\033[2m%s…\033[0m' "$cutw")" "$seg"
+assert_pair "segment carries the detail in both halves" \
+    "scripts/.pane-render status" "$bin segment"
+rm -f "$HOME/.cache/tmux-agent-status/panes/dev_%3.status"
+
 # 2. the status segment honours TMUX_FZF_NO_RUST by falling back to awk, and
 #    the fallback output is the same contract
 : > "$SANDBOX/tmux.log"

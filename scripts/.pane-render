@@ -12,9 +12,9 @@
 #   .pane-render status            print the per-state agent counts for a
 #                                  tmux status segment (scripts/.status)
 #   .pane-render agents            print one line per agent pane — id,
-#                                  target, path, kind, state, \x1f-separated,
-#                                  in pane order, dead excluded (navigation,
-#                                  agent-hub)
+#                                  target, path, kind, state, published
+#                                  detail, \x1f-separated, in pane order,
+#                                  dead excluded (navigation, agent-hub)
 #   .pane-render cycle [query]     advance the in-picker state filter one
 #                                  stop and print the filtered list
 #
@@ -155,6 +155,14 @@ awk_prelude='
             p = index(S[is], sep)
             if (p > 1) stat[substr(S[is], 1, p - 1)] = substr(S[is], p + 1)
         }
+        # the published v2 detail per pane (pid<US>detail): the text that
+        # rides the sidecar and the transcript adapter pair. A heuristic
+        # state publishes no detail, so those rows show nothing extra.
+        npd = split(ENVIRON["pane_details"], PD, "\n")
+        for (ipd = 1; ipd <= npd; ipd++) {
+            p = index(PD[ipd], sep)
+            if (p > 1) pdet[substr(PD[ipd], 1, p - 1)] = substr(PD[ipd], p + 1)
+        }
         ngb = split(ENVIRON["git_badges"], GB, "\n")
         for (ig = 1; ig <= ngb; ig++) {
             p = index(GB[ig], sep); if (p < 1) continue
@@ -177,6 +185,13 @@ awk_prelude='
                 rank[pid] = ++nrank
             }
         }
+    }
+    # The published detail of a pane after its state glyph, dim-wrapped — or
+    # "" when the pane has none: only a published pair (sidecar or adapter)
+    # carries a detail, and a heuristic row shows nothing extra.
+    function dspan(id) {
+        if (!(id in pdet) || pdet[id] == "") return ""
+        return " " dim pdet[id] rst
     }'
 
 mru_file=""
@@ -291,10 +306,11 @@ omp_transcript() { # omp_transcript <path>
 
 # omp_derive <jsonl> — one pass over the transcript, the last signal wins:
 # the last assistant stopReason, the last ask call and whether a tool result
-# answered it, the in_progress task of the newest todo result, the last tool
-# call name and intent, and the last assistant text. Prints
-# "state<US>detail", or nothing when the transcript holds no assistant
-# message yet — an adapter that cannot read a signal does not fire.
+# answered it, the in_progress task of the newest todo result and the plan
+# progress its phases count, the last tool call name and intent, and the
+# last assistant text. Prints "state<US>detail", or nothing when the
+# transcript holds no assistant message yet — an adapter that cannot read a
+# signal does not fire.
 omp_derive() { # omp_derive <jsonl>
     awk '
         BEGIN { US = sprintf("%c", 31) }
@@ -339,11 +355,23 @@ omp_derive() { # omp_derive <jsonl>
                     if (rid == ask_id) answered = 1
                 }
                 # the newest todo result carries the current list: its first
-                # in_progress task is the work the agent is doing right now
+                # in_progress task is the work the agent is doing right now,
+                # and the tasks across its phases are the plan the progress
+                # bar counts (done vs total)
                 if (index($0, "\"toolName\":\"todo\"") > 0) {
-                    doing = ""
-                    if (match($0, /"content":"[^"]*","status":"in_progress"/))
-                        doing = substr($0, RSTART + 11, RLENGTH - 35)
+                    doing = ""; tdone = 0; ttotal = 0
+                    rest = $0
+                    while (match(rest, /"content":"[^"]*","status":"[a-z_]*"/)) {
+                        seg = substr(rest, RSTART, RLENGTH)
+                        q = index(seg, "\",\"status\":\"")
+                        sv = substr(seg, q + 12)
+                        sub(/"$/, "", sv)
+                        ttotal++
+                        if (sv == "done") tdone++
+                        else if (sv == "in_progress" && doing == "")
+                            doing = substr(seg, 12, q - 12)
+                        rest = substr(rest, RSTART + RLENGTH)
+                    }
                 }
             }
         }
@@ -363,6 +391,17 @@ omp_derive() { # omp_derive <jsonl>
                 if (d == "") d = "turn ended"
             }
             gsub(/^[ \t]+/, "", d); gsub(/[ \t]+$/, "", d)
+            # a working pane whose transcript carries a todo list states its
+            # plan progress: the bar and the done/total counts ride in front
+            # of the current task, inside the detail, so a v1/v2 reader that
+            # splits at the first separator keeps working. No list, or no
+            # task text to hang it on: no bar.
+            if (st == "working" && ttotal > 0 && d != "") {
+                filled = int(tdone * 4 / ttotal + 0.5)
+                bar = ""
+                for (bi = 0; bi < 4; bi++) bar = bar (bi < filled ? "▰" : "▱")
+                d = bar " " tdone "/" ttotal " " d
+            }
             if (length(d) > 200) d = substr(d, 1, 200)
             printf "%s%s%s\n", st, US, d
         }
@@ -387,7 +426,9 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
     if [[ -f "$cf" ]]; then
         cm=""; st=""; d=""
         { IFS= read -r cm; IFS= read -r st; IFS= read -r d; } < "$cf" 2>/dev/null
-        if [[ "$cm" == "$tm $sz" && -n "$st" ]]; then
+        # the key carries the derive version: a memo written before the
+        # progress bar must not serve a detail without it
+        if [[ "$cm" == "v2 $tm $sz" && -n "$st" ]]; then
             printf '%s\n' "$st$sep$d"
             return 0
         fi
@@ -396,7 +437,7 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
     [[ -n "$out" ]] || return 1
     st="${out%%$sep*}"; d="${out#*$sep}"
     mkdir -p "${cf%/*}" 2>/dev/null
-    printf '%s\n%s\n%s\n' "$tm $sz" "$st" "$d" > "$cf.tmp" 2>/dev/null \
+    printf '%s\n%s\n%s\n' "v2 $tm $sz" "$st" "$d" > "$cf.tmp" 2>/dev/null \
         && mv -f "$cf.tmp" "$cf" 2>/dev/null
     printf '%s\n' "$out"
 }
@@ -405,6 +446,11 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
 # after the agent stopped producing output, then becomes ready (󰐊).
 done_secs="${TMUX_FZF_DONE_SECS:-60}"
 [[ "$done_secs" =~ ^[0-9]+$ ]] || done_secs=60
+
+# The published detail is cut to this width before it reaches the lists — a
+# long question or reply cannot stretch a row. The rust half cuts to the
+# same width (DETAIL_W in tmfzf-board) so both snapshots agree byte for byte.
+detail_w=40
 
 # finish_state <pid> <last_output_epoch> — set state to done while the finish
 # is younger than done_secs, ready afterwards. The finish instant is tmux's
@@ -527,13 +573,14 @@ snapshot_rust() {
     out="$(TMUX_FZF_CLIENT_ARG="$TMUX_FZF_CLIENT_ARG" TMUX_FZF_PANE_CACHE="$cache_dir" \
         "$bin" snapshot 2>/dev/null)" || return 1
     [ -n "$out" ] || return 1
-    panes_raw=""; agent_names=""; pane_statuses=""; git_badges=""
+    panes_raw=""; agent_names=""; pane_statuses=""; pane_details=""; git_badges=""
     block=""
     while IFS= read -r line; do
         case "$line" in
             PANES) block=panes ;;
             AGENTS) block=agents ;;
             STATUS) block=status ;;
+            DETAIL) block=details ;;
             GIT) block=git ;;
             CUR\ *) current_pane="${line#CUR }" ;;
             LAST\ *) tmux_last="${line#LAST }" ;;
@@ -545,6 +592,7 @@ snapshot_rust() {
                     panes) panes_raw+="${line}"$'\n' ;;
                     agents) agent_names+="${line}"$'\n' ;;
                     status) pane_statuses+="${line}"$'\n' ;;
+                    details) pane_details+="${line}"$'\n' ;;
                     git) git_badges+="${line}"$'\n' ;;
                 esac
                 ;;
@@ -557,8 +605,9 @@ snapshot_rust() {
     panes_raw="${panes_raw%$'\n'}"
     agent_names="${agent_names%$'\n'}"
     pane_statuses="${pane_statuses%$'\n'}"
+    pane_details="${pane_details%$'\n'}"
     git_badges="${git_badges%$'\n'}"
-    export agent_names pane_statuses git_badges
+    export agent_names pane_statuses pane_details git_badges
     return 0
 }
 
@@ -738,10 +787,12 @@ compute_snapshot() {
     # command that prints nothing, so missing files are guarded by -f tests
     # instead.
     pane_statuses=""
+    pane_details=""
     while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout; do
         [ -n "$pid" ] || continue
         state=""
         finish_lo=""
+        pub_detail=""
         if [[ "$pdead" == "1" ]]; then
             state=dead
         elif [[ " $agent_roots " == *" ${_proot} "* || -n "$tas_dir" && -f "$tas_dir/panes/${_psess}_${pid}.agent" ]]; then
@@ -800,6 +851,11 @@ compute_snapshot() {
                             ask|wait|done) state="$ad_st" ;;
                             *) state="" ;;
                         esac
+                        # the derived detail rides to the lists with the
+                        # state it describes: the pair is one v2 contract
+                        if [[ -n "$state" && "$ad" == *"$sep"* ]]; then
+                            pub_detail="${ad#*$sep}"
+                        fi
                         # the transcript's last write is the finish instant:
                         # a done pair ages out of the done window on its own
                         [[ "$state" == "done" ]] && file_mtime "$tr" && finish_lo="$_file_mtime"
@@ -815,9 +871,14 @@ compute_snapshot() {
                 if [[ -n "$tas_dir" ]]; then
                     status_file="$tas_dir/panes/${_psess}_${pid}.status"
                     status=""
+                    sdetail=""
                     [[ -f "$status_file" ]] && status=$(< "$status_file")
                     # a v2 sidecar carries state<US>detail; the word before
-                    # the separator is the state (a v1 word has none)
+                    # the separator is the state (a v1 word has none), and
+                    # the detail rides to the lists with it
+                    if [[ "$status" == *"$sep"* ]]; then
+                        sdetail="${status#*$sep}"
+                    fi
                     status="${status%%$sep*}"
                     if [[ -n "$status" ]]; then
                         sf=stale
@@ -829,6 +890,7 @@ compute_snapshot() {
                                 wait) state=wait ;;
                                 done) state=done; file_mtime "$status_file" && finish_lo=$_file_mtime ;;
                             esac
+                            [[ -n "$state" && -n "$sdetail" ]] && pub_detail="$sdetail"
                         fi
                         [[ -n "${TMUX_FZF_DBG_STATE:-}" ]] \
                             && printf 'DBG %s status=%s fresh=%s state=%s\n' \
@@ -884,7 +946,14 @@ compute_snapshot() {
             fi
         fi
         [ -n "$state" ] && pane_statuses+="${pid}${sep}${state}"$'\n'
+        # the published detail rides next to its state, cut to the display
+        # width so a long question or reply cannot stretch a row
+        if [[ -n "$pub_detail" ]]; then
+            pub_detail="$(tmux_fzf_trunc "$detail_w" "$pub_detail")"
+            pane_details+="${pid}${sep}${pub_detail}"$'\n'
+        fi
     done <<< "$panes_raw"
+    export pane_details
 
     # Git context per pane directory for the row badge — one cached
     # "git status -b --untracked-files=no" per distinct directory, so a
@@ -947,7 +1016,7 @@ render_flat() {
         # index() count bytes or characters, and the needle is not one byte
         # wide — a hardcoded 4 eats the first path character on wide awks
         if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == $6)) tail = substr(tail, p + length(" · "))
-        print $2 ": " cmd (g != "" ? " " g : "") " " dim "· " colorize(restyle(tail, $9)) git_badge($9) rst
+        print $2 ": " cmd (g != "" ? " " g : "") dspan($1) " " dim "· " colorize(restyle(tail, $9)) git_badge($9) rst
     }'
 }
 
@@ -1045,7 +1114,7 @@ render_tree() {
         if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + length(" · "))
         tail = restyle(tail, $9)
         tail = colorize(tail) git_badge($9)
-        b[id] = cmd (g != "" ? " " g : "") " " dim "· " tail rst
+        b[id] = cmd (g != "" ? " " g : "") dspan(id) " " dim "· " tail rst
         pn[id] = r; pt[id] = tgt; pw[id] = wk
         # the pane you came from: the most recently used pane that is not the
         # current one. The MRU log ranks recency; when it is off or empty the
@@ -1195,7 +1264,7 @@ render_picks() {
         p = index(tail, " · ")
         if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + length(" · "))
         tail = colorize(restyle(tail, $9)) git_badge($9)
-        body = cmd (g != "" ? " " g : "") " " dim "· " tail rst
+        body = cmd (g != "" ? " " g : "") dspan(id) " " dim "· " tail rst
         if (excl_current && tgt == cur) next
         n++
         prow[n] = tgt sep dim ses " ▸ " ital widx " " wnm rst " " body sep id
@@ -1258,15 +1327,23 @@ render_status() {
     printf '%s\n' "$n" > "$spin_f" 2>/dev/null
     printf '%s\n' "$pane_statuses" | awk -v sep="$sep" -v blink=$(( n % 2 )) '
         BEGIN {
-            ESC = sprintf("%c", 27); rst = ESC "[0m"
+            ESC = sprintf("%c", 27); rst = ESC "[0m"; dim = ESC "[2m"
             run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; ready_c = ENVIRON["C_READY"]
             ask_c = ENVIRON["C_ASK"]; wait_c = ENVIRON["C_WAIT"]; parked_c = ENVIRON["C_PARKED"]
             dead_c = ENVIRON["C_DEAD"]; stuck_c = ENVIRON["C_STUCK"]
             ask_d = ESC "[2;31m"
+            # the published detail per pane: the segment leads with the
+            # detail of the most attention-worthy agent that has one
+            npd = split(ENVIRON["pane_details"], PD, "\n")
+            for (ipd = 1; ipd <= npd; ipd++) if (PD[ipd] != "") {
+                p = index(PD[ipd], sep)
+                if (p > 1) pdet[substr(PD[ipd], 1, p - 1)] = substr(PD[ipd], p + 1)
+            }
         }
         {
             p = index($0, sep)
             if (p == 0) next
+            pid = substr($0, 1, p - 1)
             state = substr($0, p + 1)
             if (state == "running") cr++
             else if (state == "stuck") cs++
@@ -1276,6 +1353,10 @@ render_status() {
             else if (state == "wait") cw++
             else if (state == "parked") cp++
             else if (state == "dead") cd++
+            if (pid in pdet && pdet[pid] != "") {
+                pr = (state == "stuck") ? 1 : (state == "ask") ? 2 : (state == "running") ? 3 : (state == "done") ? 4 : (state == "ready") ? 5 : (state == "wait") ? 6 : (state == "parked") ? 7 : 8
+                if (bestp == 0 || pr < bestp) { bestp = pr; bestd = pdet[pid] }
+            }
         }
         END {
             # attention first: stuck and ask lead, the rest follows the old
@@ -1290,6 +1371,10 @@ render_status() {
             if (cp) out = out parked_c ENVIRON["G_PARKED"] " " cp rst " "
             if (cd) out = out dead_c ENVIRON["G_DEAD"] " " cd rst " "
             sub(/ $/, "", out)
+            # the published detail of the leading agent follows the counts,
+            # dim: the status bar says what the agent you should look at
+            # first actually needs
+            if (bestd != "") out = out " " dim bestd rst
             printf "%s", out
         }'
 }
@@ -1457,12 +1542,14 @@ case "$mode" in
         panes_raw="${panes_raw%$'\n'}"
         agent_names="${agent_names%$'\n'}"
         pane_statuses="${pane_statuses%$'\n'}"
+        pane_details="${pane_details%$'\n'}"
         git_badges="${git_badges%$'\n'}"
         printf 'CUR=%s\nLAST=%s\nEXCL=%s\nMRU=%s\n' \
             "$current_pane" "$tmux_last" "$excl_current" "$mru_file"
         [ -n "$panes_raw" ] && printf 'PANES\n%s\n' "$panes_raw"
         [ -n "$agent_names" ] && printf 'AGENTS\n%s\n' "$agent_names"
         [ -n "$pane_statuses" ] && printf 'STATUS\n%s\n' "$pane_statuses"
+        [ -n "$pane_details" ] && printf 'DETAIL\n%s\n' "$pane_details"
         [ -n "$git_badges" ] && printf 'GIT\n%s\n' "$git_badges"
         ;;
     flat)
@@ -1475,11 +1562,12 @@ case "$mode" in
         ;;
     agents)
         # One line per agent pane — id, target, path, kind, state, parent
-        # link, orchestrator role, agent pid — in the server's own pane order,
-        # dead excluded. The navigation script cycles on the first field;
-        # agent-hub lists and colors the rest. The parent and role fields
-        # carry the tmux user options spawn and agent-hub write, so peers
-        # know who started them and who leads the project without any cache.
+        # link, orchestrator role, agent pid, published detail — in the
+        # server's own pane order, dead excluded. The navigation script
+        # cycles on the first field; agent-hub lists and colors the rest.
+        # The parent and role fields carry the tmux user options spawn and
+        # agent-hub write, so peers know who started them and who leads the
+        # project without any cache.
         compute_snapshot
         printf '%s\n' "$panes_raw" | awk -v sep="$sep" '
             BEGIN {
@@ -1497,6 +1585,11 @@ case "$mode" in
                     p = index(S[is], sep)
                     if (p > 0) st[substr(S[is], 1, p - 1)] = substr(S[is], p + 1)
                 }
+                npd = split(ENVIRON["pane_details"], PD, "\n")
+                for (ipd = 1; ipd <= npd; ipd++) if (PD[ipd] != "") {
+                    p = index(PD[ipd], sep)
+                    if (p > 1) pdet[substr(PD[ipd], 1, p - 1)] = substr(PD[ipd], p + 1)
+                }
             }
             NF >= 10 {
                 stt = ($1 in st) ? st[$1] : ""
@@ -1511,7 +1604,10 @@ case "$mode" in
                         r = index($12, " ")
                         if (r > 0 && substr($12, 1, r - 1) == $1 && substr($12, r + 1) == apid[$10]) orch = "1"
                     }
-                    print $1 sep $2 sep $9 sep kind sep stt sep (($11 != "") ? $11 : "-") sep orch sep apid[$10]
+                    # the published detail is always the ninth field (empty
+                    # when the pane has none), so every reader keeps its
+                    # field count
+                    print $1 sep $2 sep $9 sep kind sep stt sep (($11 != "") ? $11 : "-") sep orch sep apid[$10] sep (($1 in pdet) ? pdet[$1] : "")
                 }
             }'
         ;;

@@ -52,7 +52,7 @@ cmd_list() {
             END { printf "]\n" }'
         return 0
     fi
-    printf '%s\n' "$out" | while IFS="$sep" read -r id target path kind state parent orch apid; do
+    printf '%s\n' "$out" | while IFS="$sep" read -r id target path kind state parent orch apid detail; do
         [ "$orch" = "1" ] && badge=" ♛" || badge=""
         [ "$parent" != "-" ] && peer="  parent $parent" || peer=""
         printf '%-14s %-8s %-14s %s%s%s\n' "$kind" "$state" "$target" "$path" "$badge" "$peer"
@@ -221,7 +221,7 @@ cmd_sidebar() {
             while :; do
                 printf '\033[2J\033[Hagents — live · jump: M-k/M-j · quit: prefix d\n\n'
                     "$CURRENT_DIR/.pane-render" agents 2>/dev/null \
-                    | while IFS="$sep" read -r id target path kind state parent orch apid; do
+                    | while IFS="$sep" read -r id target path kind state parent orch apid detail; do
                     case "$state" in
                         running) g='⣽'; c='33' ;;
                         ask)     g='🔔'; c='31' ;;
