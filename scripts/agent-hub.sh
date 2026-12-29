@@ -77,10 +77,13 @@ cmd_state() {
         printf 'wait\n'
         return 0
     fi
-    # the sidecar word when tmux-agent-status tracks the pane
+    # the sidecar word when tmux-agent-status tracks the pane; a v2 sidecar
+    # carries state<US>detail (the transcript adapter's published signal),
+    # and the word before the unit separator is the state
     f="$HOME/.cache/tmux-agent-status/panes/${ses}_${pane}.status"
     if [ -f "$f" ]; then
         st=$(head -1 "$f" 2>/dev/null | tr -d '[:space:]')
+        st="${st%%$sep*}"
         case "$st" in
             working|ask) printf '%s\n' "$st"; return 0 ;;
             done)

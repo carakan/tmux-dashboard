@@ -259,6 +259,148 @@ status_fresh() { # status_fresh <file> — true while the file's mtime is recent
     (( $(date +%s) - _file_mtime <= ${TMUX_FZF_STATUS_TTL:-900} ))
 }
 
+# ---------------------------------------------------------------------------
+# The omp transcript adapter: the published signal instead of the screen.
+# An agent that keeps its store on disk — today that is omp — says what it
+# is doing in its own transcript, so the adapter reads that instead of
+# capturing the pane: an unanswered question is ask, an open turn is working
+# (a todo task in progress names the work), a finished turn is done. The
+# derived pair is published as a v2 sidecar — state<US>detail, the unit
+# separator the .tasks contract already uses — so agent-hub and every other
+# consumer reads one contract. The capture heuristic stays the fallback for
+# every pane the adapter does not fire on: no transcript, or a transcript
+# with no assistant message to read yet.
+# ---------------------------------------------------------------------------
+omp_sessions="${OMP_SESSION_DIR:-$HOME/.omp/agent/sessions}"
+
+# omp_transcript <pane-path> — the newest session transcript of the pane's
+# directory, or nothing. The session directory is the path with its slashes
+# turned into dashes (the fallback for a path under $HOME is the dash-
+# prefixed remainder); the newest *.jsonl is the live session — the same
+# discovery the task replay in agent-tasks.sh uses.
+omp_transcript() { # omp_transcript <path>
+    local path="$1" dir newest
+    [[ -d "$omp_sessions" ]] || return 1
+    dir="${omp_sessions}/${path//\//-}"
+    [[ -d "$dir" ]] || dir="${omp_sessions}/-${path#"$HOME"/}"
+    [[ -d "$dir" ]] || return 1
+    newest="$(ls -t "$dir"/*.jsonl 2>/dev/null | head -1)"
+    [[ -n "$newest" ]] || return 1
+    printf '%s\n' "$newest"
+}
+
+# omp_derive <jsonl> — one pass over the transcript, the last signal wins:
+# the last assistant stopReason, the last ask call and whether a tool result
+# answered it, the in_progress task of the newest todo result, the last tool
+# call name and intent, and the last assistant text. Prints
+# "state<US>detail", or nothing when the transcript holds no assistant
+# message yet — an adapter that cannot read a signal does not fire.
+omp_derive() { # omp_derive <jsonl>
+    awk '
+        BEGIN { US = sprintf("%c", 31) }
+        index($0, "\"type\":\"message\"") == 0 { next }
+        {
+            if (index($0, "\"role\":\"assistant\"") > 0) {
+                # the value is camelCase ("toolUse"), so the run includes
+                # uppercase letters
+                if (match($0, /"stopReason":"[A-Za-z]+"/))
+                    last_stop = substr($0, RSTART + 14, RLENGTH - 15)
+                # the last assistant text part: a finished turn ends with its
+                # reply, and that reply is the done detail
+                rest = $0
+                while (match(rest, /"type":"text"/)) rest = substr(rest, RSTART + RLENGTH)
+                if (match(rest, /"text":"[^"]*"/)) {
+                    t = substr(rest, RSTART + 8, RLENGTH - 9)
+                    if (t != "") last_text = t
+                }
+                saw_asst = 1
+            }
+            # a user message after the last assistant message opens a new
+            # turn: the agent owes a response, so the pane reads working
+            if (index($0, "\"role\":\"user\"") > 0 && saw_asst) user_after = 1
+            # the last tool call: its id, name and intent, read from after
+            # the final "type":"toolCall" marker so a message carrying
+            # several parts reports the part that actually runs
+            if (index($0, "\"type\":\"toolCall\"") > 0) {
+                rest = $0
+                while (match(rest, /"type":"toolCall"/)) rest = substr(rest, RSTART + RLENGTH)
+                tc_id = ""; tc_name = ""; tc_intent = ""
+                if (match(rest, /"id":"[^"]*"/)) tc_id = substr(rest, RSTART + 6, RLENGTH - 7)
+                if (match(rest, /"name":"[^"]*"/)) tc_name = substr(rest, RSTART + 8, RLENGTH - 9)
+                if (match(rest, /"intent":"[^"]*"/)) tc_intent = substr(rest, RSTART + 10, RLENGTH - 10)
+                last_name = tc_name; last_intent = tc_intent
+                # an ask tool call is the question the agent puts to you: it
+                # stays pending until a tool result carries its id back
+                if (tc_name == "ask") { ask_id = tc_id; ask_i = tc_intent; asked = 1; answered = 0 }
+            }
+            if (index($0, "\"role\":\"toolResult\"") > 0) {
+                if (match($0, /"toolCallId":"[^"]*"/)) {
+                    rid = substr($0, RSTART + 14, RLENGTH - 15)
+                    if (rid == ask_id) answered = 1
+                }
+                # the newest todo result carries the current list: its first
+                # in_progress task is the work the agent is doing right now
+                if (index($0, "\"toolName\":\"todo\"") > 0) {
+                    doing = ""
+                    if (match($0, /"content":"[^"]*","status":"in_progress"/))
+                        doing = substr($0, RSTART + 11, RLENGTH - 34)
+                }
+            }
+        }
+        END {
+            if (!saw_asst) exit
+            if (asked && !answered) {
+                st = "ask"; d = ask_i
+            } else if (last_stop == "toolUse" || user_after) {
+                st = "working"
+                d = doing
+                if (d == "") {
+                    d = last_name
+                    if (last_intent != "") d = (d == "" ? last_intent : d " · " last_intent)
+                }
+            } else {
+                st = "done"; d = last_text
+                if (d == "") d = "turn ended"
+            }
+            gsub(/^[ \t]+/, "", d); gsub(/[ \t]+$/, "", d)
+            if (length(d) > 200) d = substr(d, 1, 200)
+            printf "%s%s%s\n", st, US, d
+        }
+    ' "$1"
+}
+
+# omp_adapt <jsonl> <pane-id> — "state<US>detail" for the transcript, or
+# nothing when it holds no signal yet. A persistent per-pane cache keyed by
+# the transcript mtime keeps the parse off the 2 s refresh cadence: an agent
+# sitting at its prompt leaves an unmoved transcript, and a 50 MB transcript
+# must not be reparsed every second for it. The cache is a memo, never a
+# source — a moved transcript always reparses.
+omp_adapt() { # omp_adapt <jsonl> <pane-id>
+    local f="$1" pid="$2" cf cm tm sz st d out
+    cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/omp/$pid"
+    file_mtime "$f" || return 1
+    tm="$_file_mtime"
+    # the size keys the memo alongside the mtime: an append inside the same
+    # second moves the size, and the cache must not serve the older parse
+    sz="$(wc -c < "$f" 2>/dev/null)"
+    sz="${sz//[!0-9]/}"
+    if [[ -f "$cf" ]]; then
+        cm=""; st=""; d=""
+        { IFS= read -r cm; IFS= read -r st; IFS= read -r d; } < "$cf" 2>/dev/null
+        if [[ "$cm" == "$tm $sz" && -n "$st" ]]; then
+            printf '%s\n' "$st$sep$d"
+            return 0
+        fi
+    fi
+    out="$(omp_derive "$f")"
+    [[ -n "$out" ]] || return 1
+    st="${out%%$sep*}"; d="${out#*$sep}"
+    mkdir -p "${cf%/*}" 2>/dev/null
+    printf '%s\n%s\n%s\n' "$tm $sz" "$st" "$d" > "$cf.tmp" 2>/dev/null \
+        && mv -f "$cf.tmp" "$cf" 2>/dev/null
+    printf '%s\n' "$out"
+}
+
 # A finished turn keeps the done glyph (✓) for TMUX_FZF_DONE_SECS seconds
 # after the agent stopped producing output, then becomes ready (󰐊).
 done_secs="${TMUX_FZF_DONE_SECS:-60}"
@@ -565,11 +707,15 @@ compute_snapshot() {
         ')
     agent_roots="$(printf '%s\n' "$agent_rows" | cut -d"$sep" -f1 | tr '\n' ' ')"
     agent_names="$agent_rows"
-    # root -> agent pid, so the stuck check can ask the process tree whether a
-    # rotating spinner is actually backed by CPU
+    # root -> agent pid and kind: the stuck check asks the process tree
+    # whether a rotating spinner is backed by CPU, and the transcript adapter
+    # fires only for the kind that keeps its store on disk (omp)
     declare -A agent_pid_of=()
+    declare -A agent_kind_of=()
     while IFS="$sep" read -r ap_root ap_pid ap_name; do
-        [ -n "$ap_root" ] && agent_pid_of["$ap_root"]="$ap_pid"
+        [ -n "$ap_root" ] || continue
+        agent_pid_of["$ap_root"]="$ap_pid"
+        agent_kind_of["$ap_root"]="$ap_name"
     done <<< "$agent_rows"
     fi
     export agent_names pane_statuses
@@ -613,8 +759,50 @@ compute_snapshot() {
                             status_file="$tas_dir/panes/${_psess}_${pid}.status"
                             status=""
                             [[ -f "$status_file" ]] && status=$(< "$status_file")
+                            # a v2 sidecar carries state<US>detail; the word
+                            # before the separator is the state (v1 has none)
+                            status="${status%%$sep*}"
                             [[ "$status" == "wait" ]] && printf 'done\n' > "$status_file"
                         fi
+                    fi
+                fi
+            fi
+            if [[ -z "$state" ]] && [[ "${agent_kind_of[${_proot}]:-}" == "omp" ]]; then
+                # The transcript adapter fires where the agent keeps its store
+                # on disk: the transcript's own last state beats the hook
+                # sidecar and the capture alike, and the derived pair is
+                # published as the v2 sidecar so every consumer reads one
+                # contract. No transcript, or no signal in it yet: the adapter
+                # does not fire and the path below owns the pane, as before.
+                tr="$(omp_transcript "$_ppath")" || tr=""
+                if [[ -n "$tr" ]]; then
+                    ad="$(omp_adapt "$tr" "$pid")" || ad=""
+                    if [[ -n "$ad" ]]; then
+                        ad_st="${ad%%$sep*}"
+                        ad_dir="$HOME/.cache/tmux-agent-status/panes"
+                        ad_file="$ad_dir/${_psess}_${pid}.status"
+                        if [[ -f "$ad_file" ]]; then
+                            ad_cur="$(< "$ad_file")"
+                        else
+                            ad_cur=""
+                        fi
+                        if [[ "$ad_cur" != "$ad" ]]; then
+                            mkdir -p "$ad_dir" 2>/dev/null
+                            printf '%s\n' "$ad" > "$ad_file.tmp" 2>/dev/null \
+                                && mv -f "$ad_file.tmp" "$ad_file" 2>/dev/null
+                        fi
+                        # the derived word is the sidecar vocabulary; the
+                        # renderer's state vocabulary names the busy state
+                        # running (an unmapped word falls through to the
+                        # sidecar read below, which maps it the same way)
+                        case "$ad_st" in
+                            working) state=running ;;
+                            ask|wait|done) state="$ad_st" ;;
+                            *) state="" ;;
+                        esac
+                        # the transcript's last write is the finish instant:
+                        # a done pair ages out of the done window on its own
+                        [[ "$state" == "done" ]] && file_mtime "$tr" && finish_lo="$_file_mtime"
                     fi
                 fi
             fi
@@ -628,6 +816,9 @@ compute_snapshot() {
                     status_file="$tas_dir/panes/${_psess}_${pid}.status"
                     status=""
                     [[ -f "$status_file" ]] && status=$(< "$status_file")
+                    # a v2 sidecar carries state<US>detail; the word before
+                    # the separator is the state (a v1 word has none)
+                    status="${status%%$sep*}"
                     if [[ -n "$status" ]]; then
                         sf=stale
                         status_fresh "$status_file" && sf=fresh

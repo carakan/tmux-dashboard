@@ -263,6 +263,230 @@ fn finished_state(
     if age <= ttl { "done" } else { "ready" }
 }
 
+// ---------------------------------------------------------------------------
+// The omp transcript adapter: the published signal instead of the screen.
+// This port and the bash half's omp_derive awk must agree record for record —
+// the snapshot parity pin compares the two halves' snapshots byte for byte,
+// and both resolve an omp pane's state through here.
+// ---------------------------------------------------------------------------
+
+/// The newest session transcript of a pane's directory — the same discovery
+/// agent_tasks_cmd already resolves: the session dir is the path with its
+/// slashes turned into dashes (the fallback for a path under $HOME is the
+/// dash-prefixed remainder), and the newest *.jsonl is the live session.
+fn omp_transcript(path: &str) -> Option<std::path::PathBuf> {
+    let omp_sessions = std::env::var("OMP_SESSION_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var("HOME")
+                .map(|h| {
+                    std::path::PathBuf::from(h)
+                        .join(".omp")
+                        .join("agent")
+                        .join("sessions")
+                })
+                .unwrap_or_default()
+        });
+    if !omp_sessions.is_dir() {
+        return None;
+    }
+    let home = format!("{}/", std::env::var("HOME").unwrap_or_default());
+    let direct = omp_sessions.join(path.replace('/', "-"));
+    let dir = if direct.is_dir() {
+        direct
+    } else {
+        omp_sessions.join(format!("-{}", path.strip_prefix(&home).unwrap_or(path)))
+    };
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let mt = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            if newest.as_ref().map(|(t, _)| mt > *t).unwrap_or(true) {
+                newest = Some((mt, p));
+            }
+        }
+    }
+    newest.map(|(_, p)| p)
+}
+
+/// The first `"key":"..."` value at or after `from`, up to the next quote —
+/// the awk `"key":"[^"]*"` match, which needs the closing quote to match at
+/// all.
+fn awk_str_field(line: &str, from: usize, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":\"");
+    let at = line.get(from..)?.find(&pat)? + from;
+    let start = at + pat.len();
+    let rel = line.get(start..)?.find('"')?;
+    Some(line[start..start + rel].to_string())
+}
+
+/// The text after the final `marker` in the line, or None when there is none
+/// — the awk walk-to-the-last-occurrence loop.
+fn awk_after_last<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let mut rest = line;
+    let mut n = 0;
+    while let Some(p) = rest.find(marker) {
+        rest = &rest[p + marker.len()..];
+        n += 1;
+    }
+    if n == 0 {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
+/// The content of the first todo task whose status is in_progress — the awk
+/// `"content":"[^"]*","status":"in_progress"` match, first occurrence.
+fn in_progress_task(line: &str) -> Option<String> {
+    let cp = "\"content\":\"";
+    let tail = "\",\"status\":\"in_progress\"";
+    let mut from = 0;
+    while let Some(p) = line.get(from..)?.find(cp) {
+        let start = from + p + cp.len();
+        let q = line[start..].find('"')?;
+        if line[start + q..].starts_with(tail) {
+            return Some(line[start..start + q].to_string());
+        }
+        from = start;
+    }
+    None
+}
+
+/// The omp transcript adapter: the same derivation as the bash half's awk —
+/// the last assistant stopReason, the last ask call and whether a tool result
+/// answered it, the in_progress task of the newest todo result, the last tool
+/// call's name and intent, and the last assistant text. None when the
+/// transcript holds no assistant message: an adapter that cannot read a
+/// signal does not fire.
+fn omp_derive(text: &str) -> Option<(String, String)> {
+    let mut last_stop = String::new();
+    let mut last_text = String::new();
+    let mut saw_asst = false;
+    let mut user_after = false;
+    let mut ask_id = String::new();
+    let mut ask_i = String::new();
+    let mut asked = false;
+    let mut answered = false;
+    let mut doing = String::new();
+    let mut last_name = String::new();
+    let mut last_intent = String::new();
+    for line in text.lines() {
+        if !line.contains("\"type\":\"message\"") {
+            continue;
+        }
+        if line.contains("\"role\":\"assistant\"") {
+            // the awk pattern is [A-Za-z]+: the value is camelCase
+            // ("toolUse"), so the run includes uppercase letters
+            if let Some(at) = line.find("\"stopReason\":\"") {
+                let start = at + 14;
+                let b = line.as_bytes();
+                let mut end = start;
+                while end < b.len() && b[end].is_ascii_alphabetic() {
+                    end += 1;
+                }
+                if end > start {
+                    last_stop = line[start..end].to_string();
+                }
+            }
+            // the last assistant text part: a finished turn ends with its
+            // reply, and that reply is the done detail
+            if let Some(rest) = awk_after_last(line, "\"type\":\"text\"") {
+                if let Some(t) = awk_str_field(rest, 0, "text") {
+                    if !t.is_empty() {
+                        last_text = t;
+                    }
+                }
+            }
+            saw_asst = true;
+        }
+        // a user message after the last assistant message opens a new turn:
+        // the agent owes a response, so the pane reads working
+        if line.contains("\"role\":\"user\"") && saw_asst {
+            user_after = true;
+        }
+        // the last tool call: its id, name and intent, read from after the
+        // final marker so a message carrying several parts reports the part
+        // that actually runs
+        if let Some(rest) = awk_after_last(line, "\"type\":\"toolCall\"") {
+            let tc_id = awk_str_field(rest, 0, "id").unwrap_or_default();
+            let tc_name = awk_str_field(rest, 0, "name").unwrap_or_default();
+            let tc_intent = awk_str_field(rest, 0, "intent").unwrap_or_default();
+            last_name = tc_name.clone();
+            last_intent = tc_intent.clone();
+            // an ask tool call is the question the agent puts to you: it
+            // stays pending until a tool result carries its id back
+            if tc_name == "ask" {
+                ask_id = tc_id;
+                ask_i = tc_intent;
+                asked = true;
+                answered = false;
+            }
+        }
+        if line.contains("\"role\":\"toolResult\"") {
+            if let Some(rid) = awk_str_field(line, 0, "toolCallId") {
+                if rid == ask_id {
+                    answered = true;
+                }
+            }
+            // the newest todo result carries the current list: its first
+            // in_progress task is the work the agent is doing right now
+            if line.contains("\"toolName\":\"todo\"") {
+                doing = in_progress_task(line).unwrap_or_default();
+            }
+        }
+    }
+    if !saw_asst {
+        return None;
+    }
+    let (state, mut d) = if asked && !answered {
+        ("ask", ask_i)
+    } else if last_stop == "toolUse" || user_after {
+        let d = if !doing.is_empty() {
+            doing
+        } else {
+            let mut s = last_name;
+            if !last_intent.is_empty() {
+                if !s.is_empty() {
+                    s.push_str(" · ");
+                }
+                s.push_str(&last_intent);
+            }
+            s
+        };
+        ("working", d)
+    } else {
+        let d = if last_text.is_empty() {
+            "turn ended".to_string()
+        } else {
+            last_text
+        };
+        ("done", d)
+    };
+    // trim and clip like the awk END block
+    d = d.trim_matches(|c| c == ' ' || c == '\t').to_string();
+    if d.len() > 200 {
+        let mut end = 200;
+        while end > 0 && !d.is_char_boundary(end) {
+            end -= 1;
+        }
+        d = d[..end].to_string();
+    }
+    Some((state.to_string(), d))
+}
+
 fn base_name(s: &str) -> &str {
     match s.rfind('/') {
         Some(p) => &s[p + 1..],
@@ -588,9 +812,11 @@ fn print_snapshot() -> io::Result<()> {
     };
     let mut agent_rows: Vec<String> = Vec::new();
     let mut agent_roots: std::collections::HashSet<String> = Default::default();
-    // root -> agent pid, so the stuck check can ask the process tree whether
-    // a rotating spinner is actually backed by CPU
+    // root -> agent pid and kind: the stuck check asks the process tree
+    // whether a rotating spinner is backed by CPU, and the transcript adapter
+    // fires only for the kind that keeps its store on disk (omp)
     let mut agent_pids: std::collections::HashMap<String, String> = Default::default();
+    let mut agent_kinds: std::collections::HashMap<String, String> = Default::default();
     for row in &rows {
         if row.len() < 10 {
             continue;
@@ -598,6 +824,7 @@ fn print_snapshot() -> io::Result<()> {
         if let Some((pid, name)) = subtree_agent(&row[9], &ps) {
             agent_roots.insert(row[9].clone());
             agent_pids.insert(row[9].clone(), pid.clone());
+            agent_kinds.insert(row[9].clone(), name.clone());
             agent_rows.push(format!("{}{}{}{}{}", row[9], sep, pid, sep, name));
         }
     }
@@ -634,7 +861,7 @@ fn print_snapshot() -> io::Result<()> {
         let _pcmd = &row[5];
         let dead = &row[6];
         let _detail = &row[7];
-        let _path = &row[8];
+        let path = &row[8];
         let root = &row[9];
         let _ = (&target, &sess);
         let mut state = String::new();
@@ -668,12 +895,92 @@ fn print_snapshot() -> io::Result<()> {
                             let _ = status_file;
                             let status_file =
                                 tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
+                            // a v2 sidecar carries state<US>detail; the word
+                            // before the separator is the state (v1 has none)
                             let status = std::fs::read_to_string(&status_file)
+                                .unwrap_or_default()
+                                .split(SEPU)
+                                .next()
                                 .unwrap_or_default()
                                 .trim()
                                 .to_string();
                             if status == "wait" {
                                 std::fs::write(&status_file, "done\n").ok();
+                            }
+                        }
+                    }
+                }
+            }
+            if state.is_empty()
+                && agent_kinds.get(root).map(|s| s == "omp").unwrap_or(false)
+            {
+                // The transcript adapter fires where the agent keeps its
+                // store on disk: the transcript's own last state beats the
+                // hook sidecar and the capture alike, and the derived pair is
+                // published as the v2 sidecar so every consumer reads one
+                // contract. No transcript, or no signal in it yet: the adapter
+                // does not fire and the path below owns the pane, as before.
+                if let Some(tr) = omp_transcript(path) {
+                    if let Some(tmt) = file_mtime_epoch(&tr) {
+                        // The persistent cache is a memo keyed by the
+                        // transcript mtime: an unmoved transcript is never
+                        // reparsed while the agent sits at its prompt.
+                        let cf = cache_home().join("tmux-fzf").join("omp").join(pid);
+                        // the size keys the memo alongside the mtime: an
+                        // append inside the same second moves the size, and
+                        // the cache must not serve the older parse
+                        let tsize = std::fs::metadata(&tr).map(|m| m.len()).unwrap_or(0);
+                        let ckey = format!("{tmt} {tsize}");
+                        let mut derived: Option<(String, String)> = None;
+                        if let Ok(text) = std::fs::read_to_string(&cf) {
+                            let mut it = text.lines();
+                            let cm = it.next().unwrap_or("").trim().to_string();
+                            let st = it.next().unwrap_or("").to_string();
+                            let de = it.next().unwrap_or("").to_string();
+                            if cm == ckey && !st.is_empty() {
+                                derived = Some((st, de));
+                            }
+                        }
+                        if derived.is_none() {
+                            if let Ok(text) = std::fs::read_to_string(&tr) {
+                                derived = omp_derive(&text);
+                            }
+                            if let Some((st, de)) = &derived {
+                                if let Some(parent) = cf.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                let _ = std::fs::write(&cf, format!("{ckey}\n{st}\n{de}\n"));
+                            }
+                        }
+                        if let Some((st, de)) = derived {
+                            // publish the v2 sidecar when the signal changed
+                            let ad_dir = std::env::var("HOME")
+                                .map(|h| {
+                                    std::path::PathBuf::from(h)
+                                        .join(".cache")
+                                        .join("tmux-agent-status")
+                                        .join("panes")
+                                })
+                                .unwrap_or_default();
+                            let ad_file = ad_dir.join(format!("{sess}_{pid}.status"));
+                            let want = format!("{st}{SEPU}{de}\n");
+                            if std::fs::read_to_string(&ad_file).unwrap_or_default() != want {
+                                let _ = std::fs::create_dir_all(&ad_dir);
+                                let _ = std::fs::write(&ad_file, &want);
+                            }
+                            // the derived word is the sidecar vocabulary;
+                            // the renderer's state vocabulary names the busy
+                            // state running (an unmapped word falls through
+                            // to the sidecar read below)
+                            state = match st.as_str() {
+                                "working" => "running".to_string(),
+                                "ask" | "wait" | "done" => st.clone(),
+                                _ => String::new(),
+                            };
+                            // the transcript's last write is the finish
+                            // instant: a done pair ages out on its own
+                            if state == "done" {
+                                finish_ts = Some(tmt);
                             }
                         }
                     }
@@ -688,7 +995,12 @@ fn print_snapshot() -> io::Result<()> {
                 if !tas_dir.is_empty() {
                     let status_file =
                         tas_dir.join("panes").join(format!("{sess}_{pid}.status"));
+                    // a v2 sidecar carries state<US>detail; the word before
+                    // the separator is the state (a v1 word has none)
                     let status = std::fs::read_to_string(&status_file)
+                        .unwrap_or_default()
+                        .split(SEPU)
+                        .next()
                         .unwrap_or_default()
                         .trim()
                         .to_string();
@@ -2795,6 +3107,58 @@ mod tests {
             omp_replay(stray),
             vec![("todo".to_string(), "x".to_string())]
         );
+    }
+
+    #[test]
+    fn omp_derive_reads_the_published_signal() {
+        // an unanswered ask is the question the agent puts to you
+        let ask_pending = concat!(
+            "{\"type\":\"message\",\"id\":\"m1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"push it\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"m2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_q1\",\"name\":\"ask\",\"arguments\":{\"i\":\"Should I push?\"},\"intent\":\"Should I push?\"}]}}\n",
+        );
+        assert_eq!(
+            omp_derive(ask_pending),
+            Some(("ask".to_string(), "Should I push?".to_string()))
+        );
+        // answered, an open turn whose todo list has a task in progress is
+        // working, and the task names the work
+        let working = concat!(
+            "{\"type\":\"message\",\"id\":\"m3\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_q1\",\"toolName\":\"ask\",\"content\":[]}}\n",
+            "{\"type\":\"message\",\"id\":\"m4\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_r1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Running tests\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"m5\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_t1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Verify\",\"tasks\":[{\"content\":\"Wire the adapter\",\"status\":\"in_progress\"},{\"content\":\"Write tests\",\"status\":\"pending\"}]}]},\"content\":[]}}\n",
+        );
+        assert_eq!(
+            omp_derive(working),
+            Some(("working".to_string(), "Wire the adapter".to_string()))
+        );
+        // an open turn without a todo list names the tool that runs
+        let tool_action = concat!(
+            "{\"type\":\"message\",\"id\":\"m4\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_r1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Running tests\"}]}}\n",
+        );
+        assert_eq!(
+            omp_derive(tool_action),
+            Some(("working".to_string(), "bash · Running tests".to_string()))
+        );
+        // a finished turn reads done with its last reply as the detail
+        let finished = concat!(
+            "{\"type\":\"message\",\"id\":\"m6\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All tests pass.\"}]}}\n",
+        );
+        assert_eq!(
+            omp_derive(finished),
+            Some(("done".to_string(), "All tests pass.".to_string()))
+        );
+        // a user message after the last assistant message reopens the turn
+        let reopened = format!(
+            "{finished}{{\"type\":\"message\",\"id\":\"m7\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"now push\"}}]}}}}\n"
+        );
+        assert_eq!(
+            omp_derive(&reopened),
+            Some(("working".to_string(), String::new()))
+        );
+        // a transcript with no assistant message says nothing: the adapter
+        // does not fire and the capture heuristic owns the pane
+        let empty = "{\"type\":\"session\",\"id\":\"t\"}\n";
+        assert_eq!(omp_derive(empty), None);
     }
 
     #[test]

@@ -16,7 +16,15 @@ promised; the list is a backlog, ordered by value per unit of risk.
    v2 `state<US>detail` and add adapters that read omp transcripts (the todo
    replay already parses them: doing→working, a question→ask) and, later,
    Claude/Codex session files; keep the heuristic as the fallback.
-   **Open** — not implemented.
+   **Implemented** for omp as `scripts/.pane-render` +
+   `rust/tmfzf-board/src/main.rs`: the transcript adapter derives
+   ask/working/done from the session JSONL (an unanswered question reads
+   ask, a todo task in progress reads working, a finished turn reads done),
+   publishes the pair as the v2 sidecar, and both sidecar readers (the
+   renderer and `agent-hub.sh state`) tolerate v2; v1 sidecars and the
+   capture heuristic stay the fallback, and a transcript-less or non-omp
+   pane falls through unchanged. Pinned by `test/cases/omp-adapter.t.sh`.
+   The Claude/Codex session-file adapters remain open.
 2. **Roster and pending restore across tmux server restarts.** It keeps a
    roster of every agent window and, when the tmux server dies, turns it into
    a pending restore the status bar offers (`↺ N`); nothing restores until
@@ -101,7 +109,10 @@ per risk first; 13 gates 20.
     omp adapter reads the same todo replay the tasks lines already parse.
     Copy: extend the sidecar contract to a v2 `state<US>detail` written by
    adapters, keep the heuristic as the fallback, and let the board show plan
-   and progress from the detail field. **Open** — not implemented.
+   and progress from the detail field. **Open** — the board's plan/progress
+   display is not implemented; the v2 contract and the omp transcript
+   adapter landed with entry 1 (the adapter publishes `state<US>detail`;
+   the detail is parsed by every consumer but not yet rendered).
 14. **A stuck state with process judgment.** It separates stuck from working:
     a tool call with no result for too long, three tool errors in a row, a
     model gone silent — and a long tool call is judged by its processes: one
