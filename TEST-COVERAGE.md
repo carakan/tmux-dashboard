@@ -59,6 +59,12 @@ test/run.sh rust                              # bash<->rust parity case
   launched in a tmux popup" — did not flip the case to failed because that
   case did not call `finish` (gap G2, fixed 2026-12-29), so the runner counted
   it as passed.
+- **Update (G3 fixed, 2026-12-29):** with the portable `.preview-full` launch
+  (setsid only where the binary exists) the single FAIL becomes an ok, so the
+  totals are **533 checks / 533 ok, 0 FAIL** — no FAIL line remains anywhere.
+  Re-verified: `test/cases/preview.t.sh` exits 0 (12 checks) and
+  `test/run.sh preview` reports `cases: 1 passed, 0 failed`; the full suite
+  was not re-run (the other 29 cases were already 0-failed).
 - Check counts come from each case's `finish` summary. Note: a few checks are
   grouped — e.g. `no-eval.t.sh` counts 10 per-file "sources .envs" assertions
   but prints one `ok` line for them ("grouped as one"), so printed `ok` lines
@@ -81,7 +87,7 @@ test; *no test* = neither.
 | `scripts/.menu-gen` | menumain.t.sh | direct (run with `TMUX_FZF_MENU_CATALOG`, empty query and `FZF_QUERY=detach`); also indirect through `main.sh` runs | covered |
 | `scripts/.pane-render` | pane.t.sh; state-filter.t.sh; state-lifecycle.t.sh; spinner.t.sh; ui.t.sh; omp-adapter.t.sh; agent-hub.t.sh; rust.t.sh; agent-nav.t.sh (indirect); tasks.t.sh (indirect) | direct: `refresh`/`agents`/`flat`/`status`/`snapdump`/`auto`/`tick`/`cycle` subcommands across those cases; indirect: agent-nav.t.sh → `agent-nav.sh:26`, tasks.t.sh → `tasks.sh:78` → `agent-tasks.sh:91` | covered (widest surface) |
 | `scripts/.preview` | pane.t.sh; envs.t.sh | direct (pane.t.sh:413-418 runs it on a tree line, a flat line, `[cancel]`); envs.t.sh asserts `.envs` builds `--preview "$REPO_ROOT/scripts/.preview {}"` | covered |
-| `scripts/.preview-full` | preview.t.sh | direct (alt-v bridge: records selection file, popup launch, later press retargets, lock reuse) — the popup-launch check currently FAILs on this machine (G3) | covered (1 check failing) |
+| `scripts/.preview-full` | preview.t.sh | direct (alt-v bridge: records selection file, popup launch, later press retargets, lock reuse) — the popup-launch check FAILed on this machine until G3 was fixed 2026-12-29 (portable launch: `setsid` only when the binary exists) | covered |
 | `scripts/.preview-session` | — | built by `.envs:47` into `TMUX_FZF_PREVIEW_SESSION_OPTIONS`, consumed by `session.sh:50`, but no case asserts the array or the script's output (envs.t.sh has no session assertion; session.t.sh has no preview assertion) | no test |
 | `scripts/.preview-watch` | preview.t.sh | direct (renders pane; closes on `q`/Esc, missing selection file, closed stdin, dead picker) | covered |
 | `scripts/.revive-record` | revive.t.sh | direct (revive.t.sh:20,21,28 invoke it; asserts agent exits recorded, kind/path carried, unrecognised command marked in sidecar); the `pane-exited` hook that installs it (main.tmux:66-69) is untested | covered |
@@ -136,7 +142,7 @@ without `finish` were counted by running them individually).
 | no-eval.t.sh | 12 | Static invariants: no `eval` of options / removed knobs; the 10 listed entry points source `.envs` (grouped as one line); preview options always expanded as arrays. |
 | omp-adapter.t.sh | 26 | omp transcript adapter: unanswered question → `ask`, open turn with todo in progress → `working`, finished turn → `done` aging to `ready`; v2 sidecar (`state<US>detail`) published for consumers; v1 sidecar still drives; adapter fires only on omp kind; capture heuristic stays the fallback. |
 | pane.t.sh | 109 | End-to-end pane picker: session ▸ window › pane tree (hierarchical MRU order, agent status glyphs, ANSI styling), recorded pick, fzf plumbing (geometry via `FZF_DEFAULT_OPTS`, tree flags, preview argv), `kill` flat list with `[current]`, `join` tree static while typing, popup geometry, `.preview` parses tree/flat/cancel lines. |
-| preview.t.sh | 12 | `.preview-full` bridge records selection (target + picker pid) and launches the watcher in a popup; later press retargets; `.preview-watch` closes on q/Esc, missing selection file, closed stdin, dead picker; `.envs` arrays (alt-v bind survives `PREVIEW=0`; fold width = real preview width). **1 check FAILs on this machine (G3); it now calls `finish` (2026-12-29), so the case exits 1.** |
+| preview.t.sh | 12 | `.preview-full` bridge records selection (target + picker pid) and launches the watcher in a popup; later press retargets; `.preview-watch` closes on q/Esc, missing selection file, closed stdin, dead picker; `.envs` arrays (alt-v bind survives `PREVIEW=0`; fold width = real preview width). **G3 fixed 2026-12-29 (portable `.preview-full` launch): all 12 checks pass; the case exits 0.** |
 | process.t.sh | 16 | ps header stripping, action dispatch, signal map, same-user (kill) vs other-user (sudo split-window) branches. |
 | prompts.t.sh | 15 | Saved prompts: one file per name, append-only send log, recency ordering from the MRU log, picker history lines re-send verbatim, forget removes. (Calls `finish` since 2026-12-29.) |
 | quota.t.sh | 16 | Claude OAuth usage endpoint + Codex app-server rate limits: read-only lines per window, rust-vs-awk parity, expired-login and codex-not-logged-in parity. |
@@ -247,6 +253,19 @@ popup. Deterministic FAIL of preview.t.sh:35-39. A fallback (plain `tmux
 display-popup … &`, or `( setsid … ) 2>&1 | log` so the error is visible) plus
 a portability note would close this.
 
+**Fixed 2026-12-29:** scripts/.preview-full now probes `command -v setsid` and
+detaches with `setsid` only where the binary exists; where it does not (macOS)
+the popup launches as a plain backgrounded `tmux display-popup … &` job. The
+launch keeps `TMUX_FZF_PREVIEW_WIDTH`, `</dev/null` and the backgrounding, and
+the lock/retarget logic is untouched. Launch stderr now lands in
+`${TMPDIR:-/tmp}/tmux-fzf-preview.<user>.log` instead of `/dev/null`, so a dead
+job leaves a trace (a successful launch leaves the log empty). The
+preview.t.sh comment no longer claims setsid is required. Verified:
+`bash test/cases/preview.t.sh` exits 0 (12 checks); `bash test/run.sh preview`
+reports `cases: 1 passed, 0 failed`; `bash -n scripts/.preview-full` clean;
+the setsid branch additionally re-checked with a stub `setsid` (env prefix
+survives, `TMUX_FZF_PREVIEW_WIDTH=113` on a 120-column client).
+
 G4. **`scripts/.preview-session` is untested** — built at scripts/.envs:47
 into `TMUX_FZF_PREVIEW_SESSION_OPTIONS`, consumed at scripts/session.sh:50,
 but no case asserts the array (envs.t.sh contains no session assertion) or
@@ -296,5 +315,5 @@ unenforced.
   line; `rust.t.sh` skips when the release binary is absent (it was present
   here).
 - Nothing in this report required modifying tests or production scripts; no
-  bugs were fixed, only recorded (G2, G3 in particular). G2 was fixed on
-  2026-12-29 (see §6); G3 is still open.
+  bugs were fixed, only recorded (G2, G3 in particular). G2 and G3 were fixed
+  on 2026-12-29 (see §6).

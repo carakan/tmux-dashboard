@@ -45,8 +45,14 @@ if [ -f "$lock" ]; then
 fi
 
 # The popup covers the client with a thin margin; the watcher folds the capture
-# to what fits inside it, so no line clips at the popup edge.
+# to what fits inside it, so no line clips at the popup edge. setsid detaches
+# the job from the picker's process group, but macOS ships no setsid(1): there
+# the popup launches as a plain backgrounded job instead. Launch stderr goes to
+# a log file rather than /dev/null — a dead job leaves a trace, a live one
+# stays quiet.
+launch_log="${sel}.log"
+popup_cmd=(tmux display-popup -E -w 96% -h 92% bash "$CURRENT_DIR/.preview-watch" "$sel")
+command -v setsid >/dev/null 2>&1 && popup_cmd=(setsid "${popup_cmd[@]}")
 TMUX_FZF_PREVIEW_WIDTH=$(( ${TMUX_FZF_CLIENT_WIDTH:-120} * 96 / 100 - 2 )) \
-    setsid tmux display-popup -E -w 96% -h 92% \
-    bash "$CURRENT_DIR/.preview-watch" "$sel" </dev/null >/dev/null 2>&1 &
+    "${popup_cmd[@]}" </dev/null >/dev/null 2>>"$launch_log" &
 exit 0

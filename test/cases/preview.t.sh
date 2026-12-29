@@ -17,7 +17,7 @@ export TMUX_FZF_NO_RUST=1   # raw stub capture: the assertion below compares it
 sel="${TMPDIR:-/tmp}/tmux-fzf-preview.${USER:-$(id -u)}"
 rm -f "$sel" "$sel.lock"
 
-# the bridge launches the popup from a backgrounded setsid: wait for the log
+# the bridge launches the popup from a backgrounded job: wait for the log
 # line instead of racing it
 wait_for_log() { # wait_for_log <needle> — the stub log gains <needle>
     i=0
