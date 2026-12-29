@@ -88,3 +88,5 @@ case "$out" in
     *"$(printf 'x%.0s' $(seq 1 61))"*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the ellipsis cut past the width" ;;
     *) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the ellipsis cut past the width" ;;
 esac
+
+finish "prompts.sh"

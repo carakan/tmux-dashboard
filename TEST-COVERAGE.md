@@ -27,9 +27,9 @@ test/run.sh mru        # run cases whose name contains "mru"
 - Caveats found while running:
   - The substring filter matches case *names*: `test/run.sh review` runs both
     `review.t.sh` and `preview.t.sh` ("review" is a substring of "preview").
-  - Three cases (`prompts.t.sh`, `preview.t.sh`, `review.t.sh`) never call
-    `finish`, so their internal `FAIL` lines do not affect their exit status —
-    see gap G2.
+  - Three cases (`prompts.t.sh`, `preview.t.sh`, `review.t.sh`) did not call
+    `finish` until 2026-12-29, when each was given a final `finish` call
+    (gap G2, now fixed); internal `FAIL` lines now flip their exit status.
 
 ### Rust half
 
@@ -57,7 +57,8 @@ test/run.sh rust                              # bash<->rust parity case
 - Sum of the per-case check counts printed by the harness: **533 checks**
   (532 ok + 1 FAIL). The single FAIL — `preview.t.sh`: "the watcher never
   launched in a tmux popup" — did not flip the case to failed because that
-  case never calls `finish` (gap G2), so the runner counted it as passed.
+  case did not call `finish` (gap G2, fixed 2026-12-29), so the runner counted
+  it as passed.
 - Check counts come from each case's `finish` summary. Note: a few checks are
   grouped — e.g. `no-eval.t.sh` counts 10 per-file "sources .envs" assertions
   but prints one `ok` line for them ("grouped as one"), so printed `ok` lines
@@ -135,11 +136,11 @@ without `finish` were counted by running them individually).
 | no-eval.t.sh | 12 | Static invariants: no `eval` of options / removed knobs; the 10 listed entry points source `.envs` (grouped as one line); preview options always expanded as arrays. |
 | omp-adapter.t.sh | 26 | omp transcript adapter: unanswered question → `ask`, open turn with todo in progress → `working`, finished turn → `done` aging to `ready`; v2 sidecar (`state<US>detail`) published for consumers; v1 sidecar still drives; adapter fires only on omp kind; capture heuristic stays the fallback. |
 | pane.t.sh | 109 | End-to-end pane picker: session ▸ window › pane tree (hierarchical MRU order, agent status glyphs, ANSI styling), recorded pick, fzf plumbing (geometry via `FZF_DEFAULT_OPTS`, tree flags, preview argv), `kill` flat list with `[current]`, `join` tree static while typing, popup geometry, `.preview` parses tree/flat/cancel lines. |
-| preview.t.sh | 12 | `.preview-full` bridge records selection (target + picker pid) and launches the watcher in a popup; later press retargets; `.preview-watch` closes on q/Esc, missing selection file, closed stdin, dead picker; `.envs` arrays (alt-v bind survives `PREVIEW=0`; fold width = real preview width). **1 check FAILs on this machine (G3); no `finish`, so the case still exits 0.** |
+| preview.t.sh | 12 | `.preview-full` bridge records selection (target + picker pid) and launches the watcher in a popup; later press retargets; `.preview-watch` closes on q/Esc, missing selection file, closed stdin, dead picker; `.envs` arrays (alt-v bind survives `PREVIEW=0`; fold width = real preview width). **1 check FAILs on this machine (G3); it now calls `finish` (2026-12-29), so the case exits 1.** |
 | process.t.sh | 16 | ps header stripping, action dispatch, signal map, same-user (kill) vs other-user (sudo split-window) branches. |
-| prompts.t.sh | 15 | Saved prompts: one file per name, append-only send log, recency ordering from the MRU log, picker history lines re-send verbatim, forget removes. (No `finish`.) |
+| prompts.t.sh | 15 | Saved prompts: one file per name, append-only send log, recency ordering from the MRU log, picker history lines re-send verbatim, forget removes. (Calls `finish` since 2026-12-29.) |
 | quota.t.sh | 16 | Claude OAuth usage endpoint + Codex app-server rate limits: read-only lines per window, rust-vs-awk parity, expired-login and codex-not-logged-in parity. |
-| review.t.sh | 13 | Diff review: file list with +/- counts, per-line drafts surviving in a cache file, assembled numbered review round sent as one prompt. (No `finish`.) |
+| review.t.sh | 13 | Diff review: file list with +/- counts, per-line drafts surviving in a cache file, assembled numbered review round sent as one prompt. (Calls `finish` since 2026-12-29.) |
 | revive.t.sh | 8 | Agent pane exits recorded via `.revive-record`; picker lists newest and relaunches (claude `--continue`, codex resume picker, fresh otherwise); original session reused when it exists; rust/bash parity. |
 | rust.t.sh | 13 | Rust migration contract (see section 5). |
 | search.t.sh | 13 | Cross-pane scrollback search: first frame carries the tagged capture of every pane, query re-greps the capture keeping only matches, pick switches client and searches forward in copy mode; `--gen` frame shapes. |
@@ -227,6 +228,13 @@ their exit status is that of the last command. Observed on this run:
 `finish` to all three makes the suite honest; it currently exposes one real
 failure (G3).
 
+**Fixed 2026-12-29:** `finish "prompts.sh"` / `finish "preview.sh"` /
+`finish "review.sh"` appended as the last statement of
+`test/cases/prompts.t.sh`, `test/cases/preview.t.sh` and
+`test/cases/review.t.sh`. Verified: prompts (15 checks) and review (13 checks)
+exit 0; preview exits 1 on the single G3 failure, as expected.
+`test/run.sh review` now reports `cases: 1 passed, 1 failed ( preview)`.
+
 G3. **`.preview-full` popup launch fails on macOS: `setsid` dependency** —
 scripts/.preview-full:50 launches the watcher via
 `setsid tmux display-popup … &` with the job's stderr sent to
@@ -288,4 +296,5 @@ unenforced.
   line; `rust.t.sh` skips when the release binary is absent (it was present
   here).
 - Nothing in this report required modifying tests or production scripts; no
-  bugs were fixed, only recorded (G2, G3 in particular).
+  bugs were fixed, only recorded (G2, G3 in particular). G2 was fixed on
+  2026-12-29 (see §6); G3 is still open.

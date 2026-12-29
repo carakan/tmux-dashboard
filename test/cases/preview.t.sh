@@ -99,3 +99,5 @@ case "$opts1" in
     *"--preview"*"--bind"*"alt-v"*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the split keeps the bind" ;;
     *) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the split dropped the alt-v bind" ;;
 esac
+
+finish "preview.sh"

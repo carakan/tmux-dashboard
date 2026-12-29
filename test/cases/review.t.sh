@@ -97,3 +97,5 @@ git -C "$CLEAN" -c user.email=t@e -c user.name=t commit -qm base
 : > "$STUB_TMUX_LOG"
 "$R" "$CLEAN" >/dev/null 2>&1 || true
 assert_contains "a clean repo reports nothing to review" "nothing to review" "$(cat "$STUB_TMUX_LOG")"
+
+finish "review.sh"
