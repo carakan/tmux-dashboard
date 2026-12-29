@@ -10,7 +10,7 @@
 
 ```sh
 test/run.sh            # run every case
-test/run.sh mru        # run cases whose name contains "mru"
+test/run.sh mru        # run cases matching "mru" (word-boundary match)
 ```
 
 - `test/run.sh` iterates `test/cases/*.t.sh`, runs each with `bash <case>`, and
@@ -25,8 +25,14 @@ test/run.sh mru        # run cases whose name contains "mru"
   `  ok   <name>` line per check; a case's final `finish <name>` line prints
   `ok <name> (N checks)` or `FAIL <name> (...)`.
 - Caveats found while running:
-  - The substring filter matches case *names*: `test/run.sh review` runs both
-    `review.t.sh` and `preview.t.sh` ("review" is a substring of "preview").
+  - The filter matches case *names* on word boundaries: a pattern must be a
+    prefix of the name or equal to one of its hyphen-delimited segments (e.g.
+    `state` matches `state-filter` and `state-lifecycle`, `hub` matches
+    `agent-hub`); a bare substring inside a segment does not match, so
+    `test/run.sh review` runs only `review.t.sh`. A pattern matching no case
+    prints `no test case matches '<pattern>'` and exits non-zero.
+    (Fixed 2026-12-29: the filter used to be a plain substring match, so
+    `test/run.sh review` also ran `preview.t.sh`.)
   - Three cases (`prompts.t.sh`, `preview.t.sh`, `review.t.sh`) did not call
     `finish` until 2026-12-29, when each was given a final `finish` call
     (gap G2, now fixed); internal `FAIL` lines now flip their exit status.
@@ -310,10 +316,13 @@ unenforced.
   marked partial cite the untested actions. Unit-test descriptions are
   inferred from assertion-style names. Per-case one-liners come from each
   file's header comment plus a skim of its assertions.
-- **Known quirks:** `test/run.sh review` also matches `preview.t.sh`
-  (substring collision); `no-eval.t.sh` groups 10 assertions into one printed
+- **Known quirks:** `no-eval.t.sh` groups 10 assertions into one printed
   line; `rust.t.sh` skips when the release binary is absent (it was present
-  here).
+  here). The former `test/run.sh review`-also-matches-`preview.t.sh`
+  substring collision was fixed 2026-12-29: the filter now matches on word
+  boundaries (name prefix or hyphen-delimited segment), so `review` runs only
+  `review.t.sh`, and a pattern matching no case prints a message and exits
+  non-zero.
 - Nothing in this report required modifying tests or production scripts; no
   bugs were fixed, only recorded (G2, G3 in particular). G2 and G3 were fixed
   on 2026-12-29 (see §6).
