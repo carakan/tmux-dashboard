@@ -37,7 +37,10 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           STUB_SESSION_NAME \
           STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH STUB_LAST_OUT \
           STUB_LAST_OUT_0 STUB_LAST_OUT_1 STUB_LAST_OUT_2 STUB_LAST_OUT_3 \
-          STUB_LAST_OUT_4 STUB_LAST_OUT_5 TMUX_FZF_DONE_SECS \
+          STUB_LAST_OUT_4 STUB_LAST_OUT_5 \
+          STUB_PANE_TITLE STUB_PANE_TITLE_0 STUB_PANE_TITLE_1 STUB_PANE_TITLE_2 \
+          STUB_PANE_TITLE_3 STUB_PANE_TITLE_4 STUB_PANE_TITLE_5 \
+          TMUX_FZF_DONE_SECS \
           TMUX_FZF_GLYPH_READY TMUX_FZF_COLOR_READY TMUX_FZF_GLYPH_IDLE \
           TMUX_FZF_COLOR_IDLE; do
     unset "$_v"
@@ -119,12 +122,15 @@ case "\$1" in
       elif [ "\$4" = '#{pane_id}' ]; then
           printf '%%0\n%%1\n%%2\n%%3\n%%5\n%%4\n'
       else
-          # one row carries all 13 fields the renderers parse; field 13 is
+          # one row carries all 14 fields the renderers parse; field 13 is
           # pane_last_output_time — the epoch at which the pane last produced
           # output. Per-pane override STUB_LAST_OUT_<n> (an explicitly empty
           # value emulates tmux < 3.8), else STUB_LAST_OUT, else the default
           # (0 = old, or "now" for %4, the frozen-spinner fixture that just
-          # finished).
+          # finished). Field 14 is pane_title — the fast state hint the
+          # renderers read before the capture heuristic. Per-pane override
+          # STUB_PANE_TITLE_<n> (an explicitly empty value wins), else
+          # STUB_PANE_TITLE, else empty (no hint).
           row() {
               local f
               printf '%s' "\$1"; shift
@@ -135,21 +141,25 @@ case "\$1" in
               local name="STUB_LAST_OUT_\$1"
               printf '%s' "\${!name-\${STUB_LAST_OUT-\$2}}"
           }
+          title() { # title <pane-number>
+              local name="STUB_PANE_TITLE_\$1"
+              printf '%s' "\${!name-\${STUB_PANE_TITLE-}}"
+          }
           now=\$(date +%s)
           gpath="\${STUB_GIT_PATH:-\$HOME/w0}"
-          row '%1' 'dev:2.1' 'dev' '1' 'w1' 'vim' '0' 'vim · ~/w1 [80x24]' '~/w1' '5011' '' '' "\$(last_out 1 0)"
-          row '%0' 'dev:2.0' 'dev' '0' 'w0' 'zsh' '0' "zsh · \$gpath [80x24]" "\$gpath" '5012' '' '' "\$(last_out 0 0)"
-          row '%2' 'dev:2.2' 'dev' '2' 'w2' 'htop' '0' "htop · \$HOME/dev/authservice [80x24]" "\$HOME/dev/authservice" '5013' '' '' "\$(last_out 2 0)"
-          row '%3' 'dev:2.3' 'dev' '3' 'w3' 'claude' '0' 'claude · ~/w3 [80x24] ●' '~/w3' '5014' '' '' "\$(last_out 3 0)"
-          row '%5' 'ops:0.1' 'ops' '0' 'w0' 'node' '0' 'claude · ~/ops-wt [80x24] 󰩨' '~/ops-wt' '5015' '' '' "\$(last_out 5 0)"
+          row '%1' 'dev:2.1' 'dev' '1' 'w1' 'vim' '0' 'vim · ~/w1 [80x24]' '~/w1' '5011' '' '' "\$(last_out 1 0)" "\$(title 1)"
+          row '%0' 'dev:2.0' 'dev' '0' 'w0' 'zsh' '0' "zsh · \$gpath [80x24]" "\$gpath" '5012' '' '' "\$(last_out 0 0)" "\$(title 0)"
+          row '%2' 'dev:2.2' 'dev' '2' 'w2' 'htop' '0' "htop · \$HOME/dev/authservice [80x24]" "\$HOME/dev/authservice" '5013' '' '' "\$(last_out 2 0)" "\$(title 2)"
+          row '%3' 'dev:2.3' 'dev' '3' 'w3' 'claude' '0' 'claude · ~/w3 [80x24] ●' '~/w3' '5014' '' '' "\$(last_out 3 0)" "\$(title 3)"
+          row '%5' 'ops:0.1' 'ops' '0' 'w0' 'node' '0' 'claude · ~/ops-wt [80x24] 󰩨' '~/ops-wt' '5015' '' '' "\$(last_out 5 0)" "\$(title 5)"
           # %4's path (field 9) is overridable with STUB_PANE_PATH_4 — the
           # omp adapter cases move it to exercise the session-dir lookup
-          row '%4' 'ops:0.0' 'ops' '0' 'w0' 'claude' '0' 'claude · ~/ops [80x24]' "\${STUB_PANE_PATH_4:-~/ops}" '5016' '' '' "\$(last_out 4 "\$now")"
+          row '%4' 'ops:0.0' 'ops' '0' 'w0' 'claude' '0' 'claude · ~/ops [80x24]' "\${STUB_PANE_PATH_4:-~/ops}" '5016' '' '' "\$(last_out 4 "\$now")" "\$(title 4)"
           # STUB_SSH_PANE adds a pane mid-ssh (root 5017): the ps stub gains
           # its shell and ssh lines — the ssh command carried by STUB_SSH_CMD
           # — so the destination-label cases exercise the real argv parse
           if [ -n "\${STUB_SSH_PANE:-}" ]; then
-              row '%6' 'dev:2.6' 'dev' '6' 'w6' 'ssh' '0' 'ssh · ~/w6 [80x24]' '~/w6' '5017' '' '' "\$(last_out 6 0)"
+              row '%6' 'dev:2.6' 'dev' '6' 'w6' 'ssh' '0' 'ssh · ~/w6 [80x24]' '~/w6' '5017' '' '' "\$(last_out 6 0)" "\$(title 6)"
           fi
       fi ;;
   capture-pane)

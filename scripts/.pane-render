@@ -231,6 +231,17 @@ busy_re='⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⠚|⠞|⠖|⠲|⠳|⠓|⣾|⣽
 # would stay pinned.
 ask_re='do you want|Do you want|yes/no|Yes/no|\[y/N\]|\[y/n\]|\(y/n\)|allow this|Allow this|approve this|Approve this|press enter|Press Enter'
 
+# The title hints for the fast path (fleet's title rules, detection.blood):
+# the pane title is read before the capture heuristic. "Action Required"
+# (a case-sensitive substring — fleet's permit.title-action-required) means
+# ask; a braille frame followed by a space at the very start of the title
+# (fleet's busy.title-spinner, ^[\u2800-\u28FF] ) means running. The braille
+# block is spelled out as a literal alternation of all 256 frames instead of
+# a character range: a multibyte range inside [[ =~ ]] compiles per locale
+# and bash 3.2's regcomp disagrees about it, while literal alternation
+# matches byte-for-byte in every locale — the same trick busy_re uses.
+title_busy_re='^(⠀|⠁|⠂|⠃|⠄|⠅|⠆|⠇|⠈|⠉|⠊|⠋|⠌|⠍|⠎|⠏|⠐|⠑|⠒|⠓|⠔|⠕|⠖|⠗|⠘|⠙|⠚|⠛|⠜|⠝|⠞|⠟|⠠|⠡|⠢|⠣|⠤|⠥|⠦|⠧|⠨|⠩|⠪|⠫|⠬|⠭|⠮|⠯|⠰|⠱|⠲|⠳|⠴|⠵|⠶|⠷|⠸|⠹|⠺|⠻|⠼|⠽|⠾|⠿|⡀|⡁|⡂|⡃|⡄|⡅|⡆|⡇|⡈|⡉|⡊|⡋|⡌|⡍|⡎|⡏|⡐|⡑|⡒|⡓|⡔|⡕|⡖|⡗|⡘|⡙|⡚|⡛|⡜|⡝|⡞|⡟|⡠|⡡|⡢|⡣|⡤|⡥|⡦|⡧|⡨|⡩|⡪|⡫|⡬|⡭|⡮|⡯|⡰|⡱|⡲|⡳|⡴|⡵|⡶|⡷|⡸|⡹|⡺|⡻|⡼|⡽|⡾|⡿|⢀|⢁|⢂|⢃|⢄|⢅|⢆|⢇|⢈|⢉|⢊|⢋|⢌|⢍|⢎|⢏|⢐|⢑|⢒|⢓|⢔|⢕|⢖|⢗|⢘|⢙|⢚|⢛|⢜|⢝|⢞|⢟|⢠|⢡|⢢|⢣|⢤|⢥|⢦|⢧|⢨|⢩|⢪|⢫|⢬|⢭|⢮|⢯|⢰|⢱|⢲|⢳|⢴|⢵|⢶|⢷|⢸|⢹|⢺|⢻|⢼|⢽|⢾|⢿|⣀|⣁|⣂|⣃|⣄|⣅|⣆|⣇|⣈|⣉|⣊|⣋|⣌|⣍|⣎|⣏|⣐|⣑|⣒|⣓|⣔|⣕|⣖|⣗|⣘|⣙|⣚|⣛|⣜|⣝|⣞|⣟|⣠|⣡|⣢|⣣|⣤|⣥|⣦|⣧|⣨|⣩|⣪|⣫|⣬|⣭|⣮|⣯|⣰|⣱|⣲|⣳|⣴|⣵|⣶|⣷|⣸|⣹|⣺|⣻|⣼|⣽|⣾|⣿) '
+
 # Structural prompt detection (recon's pane_status, src/session.rs:1124):
 # the two vocabulary lists above match phrasing; these match shape, so a
 # permission menu or an activity glyph the lists miss still reads ask or
@@ -772,9 +783,11 @@ compute_snapshot() {
     # subprocess listing. The next two fields are the peer metadata user
     # options; field 13 is tmux's pane_last_output_time (epoch seconds, empty
     # on tmux < 3.8) — the instant an agent last produced output, which is
-    # what ages the done glyph out to ready. Both halves append the same
-    # fields, so the renderers get byte-identical rows.
-    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}${sep}#{@tmfzf-parent}${sep}#{@tmfzf-orchestrator}${sep}#{pane_last_output_time}")
+    # what ages the done glyph out to ready; field 14 is the pane title, the
+    # fast state hint read before the capture heuristic ("Action Required" →
+    # ask, a braille spinner frame at the start → running). Both halves
+    # append the same fields, so the renderers get byte-identical rows.
+    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}${sep}#{@tmfzf-parent}${sep}#{@tmfzf-orchestrator}${sep}#{pane_last_output_time}${sep}#{pane_title}")
     # debug hook: the rows as the renderers receive them
     if [ -n "${TMUX_FZF_RAW_DBG:-}" ]; then
         printf '%s\n' "$panes_raw" | sed "s/$sep/@/g; s/^/RAW: /" >&2
@@ -787,6 +800,9 @@ compute_snapshot() {
     # whose current command is a known coding agent gets its last output
     # lines inspected; a spinner or "esc to interrupt" means running, a
     # question on screen means ask, anything else means the turn is over.
+    # Before that inspection the pane title is read as a fast hint —
+    # "Action Required" in the title means ask, a braille spinner frame at
+    # its start means running (fleet's title rules).
     # A finished turn shows the done glyph (✓) for TMUX_FZF_DONE_SECS seconds
     # after it finished, then turns ready (󰺃): done is the "a turn just ended"
     # state, ready the "at the prompt waiting for you" one.
@@ -988,7 +1004,7 @@ compute_snapshot() {
     pane_statuses=""
     pane_details=""
     nbusy=""
-    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout; do
+    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout _ptitle; do
         [ -n "$pid" ] || continue
         state=""
         finish_lo=""
@@ -1095,6 +1111,27 @@ compute_snapshot() {
                         [[ -n "${TMUX_FZF_DBG_STATE:-}" ]] \
                             && printf 'DBG %s status=%s fresh=%s state=%s\n' \
                                  "$pid" "$status" "$sf" "$state" >&2
+                    fi
+                fi
+                if [[ -z "$state" ]]; then
+                    # Title hint (fleet's title rules, fast path): the pane
+                    # title is read before the capture heuristic — a title
+                    # containing "Action Required" reads ask, a title that
+                    # starts with a braille spinner frame followed by a space
+                    # reads running. The hint publishes no detail, and a
+                    # frozen title still reads running: the rotation check is
+                    # a capture test, while the stuck check still applies to
+                    # a title-derived running exactly as it does to a
+                    # capture-derived one.
+                    if [[ "$_ptitle" == *"Action Required"* ]]; then
+                        state=ask
+                    elif [[ "$_ptitle" =~ $title_busy_re ]]; then
+                        state=running
+                        apid="${agent_pid_of[${_proot}]:-}"
+                        if [[ -n "$apid" ]] \
+                            && cpu_idle_long "$apid" "${TMUX_FZF_STUCK_SECS:-600}"; then
+                            state=stuck
+                        fi
                     fi
                 fi
                 if [[ -z "$state" ]]; then

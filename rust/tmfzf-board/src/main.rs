@@ -1109,14 +1109,17 @@ fn build_snapshot() -> io::Result<Snapshot> {
         _ => "#{pane_current_command} · #{pane_current_path}#{?pane_active, ●,}#{?window_zoomed_flag, 󰩨,}"
             .to_string(),
     };
-    // The last two fields carry the peer metadata the agents contract
+    // Fields 11 and 12 carry the peer metadata the agents contract
     // publishes: the parent link spawn writes and the session's orchestrator
     // role, both plain tmux user options so they outlive every cache file.
     // field 13 is pane_last_output_time (epoch seconds; empty on tmux < 3.8)
-    // — the finish instant that ages the done glyph out to ready; the same
-    // field bash appends so both halves hand out identical rows.
+    // — the finish instant that ages the done glyph out to ready; field 14
+    // is pane_title — the fast state hint read before the capture heuristic
+    // ("Action Required" → ask, a braille spinner frame at the start →
+    // running). Both halves append the same fields, so the renderers get
+    // byte-identical rows.
     let panes_fmt = format!(
-        "#{{pane_id}}{s}#S:#{{window_index}}.#{{pane_index}}{s}#S{s}#{{window_index}}{s}#{{window_name}}{s}#{{pane_current_command}}{s}#{{pane_dead}}{s}{fmt}{s}#{{pane_current_path}}{s}#{{pane_pid}}{s}#{{@tmfzf-parent}}{s}#{{@tmfzf-orchestrator}}{s}#{{pane_last_output_time}}",
+        "#{{pane_id}}{s}#S:#{{window_index}}.#{{pane_index}}{s}#S{s}#{{window_index}}{s}#{{window_name}}{s}#{{pane_current_command}}{s}#{{pane_dead}}{s}{fmt}{s}#{{pane_current_path}}{s}#{{pane_pid}}{s}#{{@tmfzf-parent}}{s}#{{@tmfzf-orchestrator}}{s}#{{pane_last_output_time}}{s}#{{pane_title}}",
         s = sep,
         fmt = fmt
     );
@@ -1238,6 +1241,9 @@ fn build_snapshot() -> io::Result<Snapshot> {
         }
         let pid = &row[0];
         let last_out = row.get(12).map(String::as_str).unwrap_or("").trim();
+        // field 14: the pane title — the fast state hint. No trim: the bash
+        // half's read keeps the field verbatim and both halves must agree.
+        let title = row.get(13).map(String::as_str).unwrap_or("");
         let target = &row[1];
         let sess = &row[2];
         let _win = &row[3];
@@ -1485,6 +1491,39 @@ fn build_snapshot() -> io::Result<Snapshot> {
                                         trunc_detail(det, DETAIL_W)
                                     ));
                                 }
+                            }
+                        }
+                    }
+                }
+                if state.is_empty() {
+                    // Title hint (fleet's title rules, fast path): the pane
+                    // title is read before the capture heuristic — a title
+                    // containing "Action Required" reads ask, a title that
+                    // starts with a braille spinner frame followed by a space
+                    // reads running. The hint publishes no detail, and a
+                    // frozen title still reads running: the rotation check is
+                    // a capture test, while the stuck check still applies to
+                    // a title-derived running exactly as it does to a
+                    // capture-derived one.
+                    let title_braille =
+                        matches!(title.chars().next(), Some('\u{2800}'..='\u{28FF}'));
+                    if title.contains("Action Required") {
+                        state = "ask".into();
+                    } else if title_braille && title.chars().nth(1) == Some(' ') {
+                        state = "running".into();
+                        if let Some(apid) = agent_pids.get(&row[9]) {
+                            let thr: u64 = std::env::var("TMUX_FZF_STUCK_SECS")
+                                .ok()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(600);
+                            if cpu_idle_long(
+                                apid,
+                                thr,
+                                tas_now,
+                                ps.children.get(apid),
+                                &cache_home().join("tmux-fzf").join("stuck"),
+                            ) {
+                                state = "stuck".into();
                             }
                         }
                     }
