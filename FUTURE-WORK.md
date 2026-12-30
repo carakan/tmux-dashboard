@@ -915,3 +915,269 @@ rotated status log folds into entry 8; and the attach ergonomics — `window-siz
 attach, `PR_SET_PDEATHSIG` on the foreground attach, orphan-client detection via `#{client_pid}`
 spawner liveness — fix a terminal-handoff race this repo does not have, its attach being native
 tmux.
+
+## From Tigerdwgth/Hare — candidate features (evaluated, undecided)
+
+A shallow clone of `https://github.com/Tigerdwgth/Hare` (~47 stars, MIT,
+Node ≥22.18; the documents under `docs/` are in Chinese): a self-hosted
+multi-agent dashboard — "the next-generation ADE" — one web console for the
+Claude Code, Codex and OpenCode sessions running on many dev machines in zmx,
+named after 狡兔三窟, "a cunning hare has three burrows" (README.md:12-16).
+The architecture differs from this repo everywhere — a per-machine
+Node/TypeScript daemon that scans zmx sessions, opens PTY terminals for the
+browser, turns agent hook events into session status, reports CPU/memory/GPU
+load and offers MCP tools and a CLI over a local socket, plus a central relay
+owning login, ownership, pins, in-memory messaging, migration orchestration
+and notification delivery, plus a React desktop/mobile frontend and a macOS
+menu bar app (README.md:35-50) — versus bash plus an optional Rust board and
+fzf pickers inside one tmux server deriving state from sidecars, transcripts
+and capture. Sessions live in zmx, not in the daemon, so restarting the daemon
+never ends one (README.md:47). Much of Hare is multi-machine by construction:
+the relay, the web and mobile UI, the Feishu doc sync and the menu bar app sit
+outside this repo's single-server fzf-picker design, and are listed under
+"Skipped outright" or cross-referenced rather than proposed. What it overlaps
+this repo already carries — do not rebuild: the agent list and its states
+including stuck (`scripts/.pane-render:226,232,1106`) and the done→ready timer
+(`:507-509`), the omp transcript adapter and the v2 sidecar contract
+(`:292-304`), git branch and dirtiness badges (`:1168-1180`), the sidebar and
+its live loop (`scripts/agent-hub.sh:198,219`), the popup preview
+(`scripts/.preview-full:54`), the status segment (`scripts/.status:1`), the
+peer verbs and the agents contract (`scripts/agent-hub.sh:39,62,112,120,137,160,
+166,181,325`; `README.md:513-521`), snapshot/restore
+(`scripts/agent-hub.sh:360,373`) and revive via the pane-exited hook
+(`main.tmux:64-69`, `scripts/revive.sh:77`), MRU ordering (`scripts/mru.sh`),
+window naming via `claude -p` (`scripts/agent-hub.sh:432`), the quota probe
+(`scripts/quota.sh`; `README.md:533-545`), scrollback search
+(`scripts/search.sh`), and topmost-agent-wins when agents nest — the
+process-tree walk is a BFS that records the outermost agent per pane and lists
+descendants under it (`scripts/.pane-render:895-906`). What follows is what
+Hare has and this repo does not, ordered by value per cost. All four are
+proposals, not decisions.
+
+1. **Auto-continue on capacity and rate-limit errors ("the whip").** Hare
+   watches the PTY output of every Codex session it created: when the last 2048
+   bytes match "model at capacity" or "exceeded retry limit, last status: 429
+   too many requests" (lib/codex-whip.js:5-11), it writes `continue\r` into
+   the pane — the same effect as typing continue yourself (README.md:249-257).
+   The engineering is in the failure modes: the buffer is cleared on a hit so
+   a stale error never re-fires on unrelated output; a 30-second cooldown per
+   session (README.md:361); errors already on screen when monitoring attaches
+   do not count; and a re-attach that repaints the whole screen is refused by
+   the caller, which does not consume the cooldown, so a real error right after
+   it is not masked (lib/codex-whip.js:36-66). Codex started by hand in the
+   user's own terminal is left alone by design (README.md:253). This repo has
+   nothing: a grep for capacity, 429 and "too many requests" across scripts/
+   and main.tmux hits zero lines — the capture heuristics judge spinners and
+   question phrasing (`scripts/.pane-render:226,232`) and the stuck check
+   judges CPU (`:1106`), but a codex sitting on a capacity error just sits
+   there, reading idle or done. Where it lands: the per-pane cycle already
+   captures every screen for the busy/ask heuristics; add the two regexes to
+   the codex-kind branch of that path, a per-pane cooldown file in the existing
+   cache root, and the gated `send-keys continue Enter`, behind an opt-in
+   `TMUX_FZF_WHIP=1` — off by default, like every knob here. Cost:
+   small-to-medium. Recommendation: later. **Open** — not implemented.
+
+2. **A dangerous-command guard.** Hare installs an optional PreToolUse hook
+   that checks every Bash command before Claude Code runs it and blocks a
+   match with exit 2 and the reason on stderr, so the agent hears why
+   (hooks/guard.js:56-86; README.md:375-381). Two rule kinds: substring
+   matches against a configurable `dangerousPatterns` list — defaults
+   `rm -r /`, `git push --force`, `git push -f`, `git reset --hard`,
+   `DROP TABLE`, `DROP DATABASE`, `mkfs`, `dd if=`, `> /dev/sda` — and an
+   `rm -rf` target analysis that blocks only system directories and the user's
+   home: expanding `~`/`$HOME`/`${HOME}`, treating a trailing `/*` as emptying
+   the directory, and letting relative paths through
+   (hooks/guard.js:7-14,18-27,31-58). The setup wizard offers it beside three
+   other optional hooks (lib/agent-hooks.js:95-101). This repo ships no hooks
+   into any CLI at all — a grep for dangerous and guard across scripts/ and
+   main.tmux hits only unrelated comments — and the open hook entry (samleeney
+   8) is about state, not safety. Where it lands: `scripts/guard.sh`,
+   registered by the user in `~/.claude/settings.json`, the pattern list from
+   an environment variable or a cache file (options as data, the house
+   pattern), stdin parsed with the pure-bash JSON reader this repo already
+   uses, exit 2 plus a reason on match; the README's agent-contract section
+   carries the install line. The install story would be shared with samleeney
+   entry 8 if that lands; the guard works without it. Cost: small.
+   Recommendation: later. **Open** — not implemented.
+
+3. **Quota probes beyond claude and codex.** Hare's top bar shows the
+   remaining weekly allowance of Claude Code, Codex, agy, Grok Build, Grok Bot
+   and OpenCode Go accounts, plus Codex accounts held by a self-hosted
+   claude-relay-service, opening to five-hour limits, other windows and reset
+   times, with per-account and whole-bar hiding (README.md:97). The collectors
+   are one module per account family — lib/account-quota/collector.mts:12 maps
+   claude/codex/agy/grok/opencode, and :19-24 wires the CRS sources; OpenCode
+   reads its console and zen endpoints with rolling/weekly/monthly windows
+   (lib/account-quota/opencode.mts:10-17). This repo covers the big two and no
+   more: scripts/quota.sh reads claude's OAuth usage endpoint (session and
+   weekly limits, Max per-model) and codex's app-server rateLimits (five-hour
+   and weekly with reset times), parsed by the Rust board with the awk fallback
+   (`README.md:533-545`); an agy, Grok or OpenCode Go account has no probe.
+   Where it lands: one more collector branch per CLI in quota.sh, reusing the
+   existing curl/JSON-RPC and parse-once shape, each new account additive, and
+   a missing or logged-out CLI degrading to one explanatory line exactly as
+   today. Cost: small. Recommendation: later — it pays only on machines that
+   run those CLIs. **Open** — not implemented.
+
+4. **User-defined launch commands.** Hare lets each machine configure
+   `launchOptions`: a label plus an argv list run without a shell, up to 20
+   entries, validated on the daemon and again at the relay, shown beside the
+   built-in agents in the new-session form; the canonical use is the same agent
+   under a different model configuration, e.g. `claude --settings
+   /path/to/settings.json`, the endpoint and key staying in that file on the
+   machine (lib/launch-options.mts:1-16; README.md:352). This repo's
+   `agent-hub.sh spawn` validates the kind against a fixed 13-name list
+   (`scripts/agent-hub.sh:140-143`) and hands it to `tmux new-window` as the
+   command, so a wrapper binary or a model-flagged launch has no entry point;
+   state inference would still work for it — the process-tree walk matches
+   whatever the wrapper execs (`scripts/.pane-render:756,895`) — so the gap is
+   only the spawn guard. Where it lands: widen the check to accept any command
+   found on PATH (`command -v`), keeping the 13-name list as the default
+   mapping, or if the typo guard is preferred, a `TMUX_FZF_SPAWN_COMMANDS`
+   environment override — options as data, no config file; the
+   second-mechanism argument of the recon config entry applies. Cost: small.
+   Recommendation: later. **Open** — not implemented.
+
+Skipped outright, with reasons: the multi-machine session list with its
+cross-machine project folders, pins, ownership, sharing and Transfer-to
+(README.md:58,62,63) — the relay's per-user ledger and web list; this repo is
+one tmux server for one user and its tree groups by session and window, and
+the grouping question that matters here is fleet entry 8's repo key, open, not
+user-defined folders; direct terminal over Tailscale with short-lived tickets
+and 10-second failover (README.md:60), the several-relay cluster (README.md:
+61), the SOCKS5/CA/insecure-TLS configuration (README.md:354-356) and the
+sign-in lockout, frame embedding and public-HTTPS rules (README.md:335-345) —
+relay transport and account plumbing with no counterpart inside a tmux server;
+the React desktop page, the mobile `/m` page with its key row and QR pairing,
+the full terminal's paste-and-drop attachment cards and the "⤓ Latest" jump
+(README.md:59,67-69,71-72) — web chrome over the same state, this repo's
+surfaces being the fzf pickers, the popup preview (`scripts/.preview-full:54`)
+and the Rust board; Feishu/Lark doc sync, the project docs panel, the project
+page, the HTML dashboards and the file browser (README.md:65-66;
+docs/feishu-doc-sync.md, docs/project-docs.md, docs/project-page.md) — a
+document-reading surface this repo's pickers do not have; the usage-statistics
+view — ccusage run hourly at low priority reading the CLIs' own logs,
+normalised because claude's `daily[].modelBreakdowns[]` and codex's
+`daily[].costUSD/models{}` schemas disagree (lib/usage-collector.js:1-8),
+reported idempotently by (user, machine, agent, date, model) and aggregated by
+machine, user, harness or model with daily trends (README.md:96,230-248) — a
+working instance of paneboard entry 20 (cost and waiting reports, open), and
+ccusage is the ready-made cost aggregator that entry's cost half can ride
+instead of transcript parsing; session messaging (README.md:87;
+docs/session-messaging.md §0; lib/messaging/protocol.js:9-24 — the
+messaging/1, msg-push/1, migrate/2, project/1 and spawn-session/1 capabilities
+negotiated at register) — a working instance of pmtui entry 6, the peer verbs
+already being here (`scripts/agent-hub.sh:39,62,112,120`; `README.md:513-521`);
+what Hare adds is delivery discipline, not a new surface: messages queue at
+the relay and are delivered only when the target is idle, gated again at the
+moment of delivery and held when it is busy, waiting on permission, a plain
+shell or someone is typing, multi-line bodies go in as bracketed paste, and
+the reply is pushed back — the Stop hook carries the last assistant message
+(≤8000 chars, hooks/status.js:24-30) and the daemon pastes it into the
+sender's session for the turn that consumed the delivered message, so the
+sender never waits (docs/session-messaging.md §0) — which is fleet entry 2's
+gate and wainmann entry 3's composer applied to agent-to-agent traffic, and
+`send` taking up to ten targets (lib/messaging/protocol.js:24) is paneboard
+entry 18's multi-target gap; the read-output redaction on the source machine
+before it leaves is a privacy detail for entry 6; cross-machine migration
+(README.md:88; docs/machine-load-and-migration.md §0,§2.3) — a working
+instance of samleeney entry 11 (remote hosts, open, out of scope until agents
+run on a remote server): the per-agent conversation copies (claude's
+`projects/<encoded cwd>/<id>.jsonl` plus its sidecar directory and
+`file-history/`, codex's rollout files, opencode's official export/import),
+the git-repo-only target resolution (same path, then a same-origin repo under
+the workspace root, then clone), uncommitted and unpushed work travelling into
+a fresh `hare/migrate/<id>` worktree on the target, freeze-source-first behind
+a relay lease, the `migratedTo` marker that keeps the source machine's crash
+recovery from resurrecting the conversation, the 30-day archive and the
+append-only migrations.jsonl journal with its torn-tail repair are reference
+material for that entry; load awareness (README.md:89; lib/machine-stats.js;
+docs/machine-load-and-migration.md §4.1) — machine-level CPU, memory (macOS
+corrected for reclaimable pages), GPU via nvidia-smi with busId and a gpuError
+on driver failure, disk and installed CLI versions, sampled every 15 seconds
+and sent only on change with a 60-second floor, plus the placement recommender
+— hard conditions as greyed-out blockers, soft scores with written reasons —
+is multi-machine orchestration; the single-machine analogue here is the
+per-pane CPU judgment under the stuck check (`scripts/.pane-render:1106`),
+which is strictly sharper for the question this repo asks; session titles
+(README.md:70; lib/agent-titles.mts:19-23,359) — a working instance of
+zazencodes entry 5 (agent names and auto-naming, open): the title an agent CLI
+already generated is read from the agent's own files rather than synthesised,
+only Claude reports whether a human typed a name so a generated title may fill
+an automatic id and nothing else, "newer" is decided by a changed value and
+never by a clock, a one-second settle covers Claude's registry showing the
+default name for up to 0.1 seconds at every start (measured on 2.1.358), and
+titles never appear in notifications because auto titles summarise the prompt
+(README.md:50) — this repo already derives a window name through `claude -p`
+(`scripts/agent-hub.sh:432`), and the read-the-agent's-own-title rule with its
+settle measurement is reference material for entry 5; crash recovery and
+restore (README.md:95; lib/agent-restore.js:17-28,35-60) — a working instance
+of zazencodes entry 2 (roster and pending restore, open) and recon entry 4
+(resume from the store, open): the daemon recreates lost tracked sessions in
+zmx at startup and resumes the recorded conversation id, restore commands are
+per-agent `{id}` templates with a user-overridable config (claude's
+`--dangerously-skip-permissions --resume {id}`), liveness is proven by the
+`~/.claude/sessions/*.json` pid-plus-sessionId registration cross-checked
+against a `ps` scan with `zmx attach` argv excluded so a stale startup command
+never reads as live, and the claude workspace-trust dialog is waited out after
+a restore (lib/terminal/claude-workspace-trust.mts) — this repo's revive
+relaunches with `--continue` per cwd (`scripts/revive.sh:77`) behind the
+pane-exited hook (`main.tmux:64-69`), and the recorded-id,
+custom-launcher-template and liveness-proof details are reference material for
+the two open entries; the status-light model (README.md:78;
+hooks/status.js:13-23,101-102; lib/ws-client.js:775) — five states with a
+Needs-you grouping, unread completions marked read across devices and a "(2) "
+tab title, fed by the hook event sets (UserPromptSubmit and tool heartbeats →
+running; Stop/StopFailure/Interrupt/SessionEnd/PermissionRequest → done; the
+permission_prompt/idle_prompt/elicitation_dialog notifications → waiting;
+AskUserQuestion, ExitPlanMode and request_user_input → ask) — the event
+vocabulary is reference material for samleeney entries 8 and 9, both open, and
+the approval-versus-question split is a state-model footnote: this repo's
+single ask state plus the done→ready timer (`scripts/.pane-render:507-509`)
+covers the same ground, and the split is precisely the distinction pmtui entry
+2's structured decisions would carry; pixel town (README.md:80;
+packages/server/frontend/src/PixelView.jsx:1-20 — every session a pixel
+character whose movement follows its state, translated into the town
+subsystem's window messages) — a working instance of recon entry 5 (tamagotchi
+view, open), web-based, and the board-side view mode entry 5 proposes remains
+the open shape here; the notification transports — Web Push and a Feishu
+group-bot card on needs-confirmation, finished and asked, carrying the session
+name, the state and the machine name only (README.md:79; docs/notifications.
+md) — working instances of wainmann entry 6 and paneboard entry 19, both open,
+the name-and-state-only content rule being a privacy detail for both; the
+macOS menu bar light and the notch island (README.md:81;
+packages/menubar-macos/README.md — modelled on Claude Island/Vibe Notch,
+Apache-2.0, the notch outline derived in NotchShape.swift; auto-expand on a
+new needs-you with a 30-second per-session dedup, no message content, no tool
+arguments, session names in the menu but never in the island) — a separate
+Swift app watching the relay; its auto-expand is the notification story
+(wainmann entry 6), and a menu bar app over this repo's sidecars is possible
+but against its grain — everything lives inside tmux, and the segment and the
+board already carry the at-a-glance state; `hare doctor` (README.md:161-175) —
+already evaluated and skipped in the fleet section: the wiring is self-healing
+here and every failure mode is visible; Hare's per-check fixes matter because
+its daemon carries Node, node-pty, zmx, service and TLS dependencies this repo
+does not; the MCP tools and the `hare msg`/`hare docs`/`hare project`/
+`hare machines` CLI over a local unix socket (README.md:47;
+lib/messaging/protocol.js:9-24) — reference material for pmtui entry 9
+(agent-facing skills, open): the agent-side contract already exists as the hub
+verbs (`README.md:619-625`), and Hare's per-CLI stdio-MCP registration is one
+distribution form of it; the hook installers and the hook runtime
+(lib/agent-hooks.js:95-101,130-140,246-263 — claude's settings.json, codex's
+hooks.json written through the app-server trust flow, the OpenCode plugin,
+agy's ~/.gemini/config/hooks.json; hooks/status.js:8-9 — read stdin, fork a
+detached worker, exit at once, keep stdout clean, swallow every error so the
+agent is never blocked) — reference material for samleeney entry 8, the
+never-block-the-agent shape being the contract any future hook here must meet;
+the setup wizard, the install script's private Node and zmx handling, the
+service install, the upgrade with rollback, the traffic statistics, the
+English/Simplified-Chinese interface language, the accent-colour presets and
+their derived palettes (README.md:106-175,230-248,269-374;
+docs/traffic-stats.md, docs/i18n.md, docs/appearance.md) — the installation
+and account story, and the theme reasoning of the fleet and recon sections
+applies verbatim: the `TMUX_FZF_COLOR_*`/`TMUX_FZF_GLYPH_*` table re-skins
+every role; and the Tailcat pairing — one-time-code file send and receive,
+`pair task` with per-request approval, `pair share` with `--always`/`--trust`,
+and `pair ssh-on` (README.md:147-159; docs/tailcat.md) — multi-machine file
+and task transport, a working instance of samleeney entry 11's remote-host
+story at the file level.
