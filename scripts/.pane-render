@@ -1730,6 +1730,185 @@ render_status() {
         }'
 }
 
+# ---------------------------------------------------------------------------
+# Notifications: transitions into ask and stuck, opt-in (TMUX_FZF_NOTIFY=1).
+#
+# The status tick is the only event source: this check rides the snapshot
+# render_status just computed — one tick, one snapshot, no second walk —
+# diffs every pane's state against the notify-state cache and pushes the
+# transitions into "needs you" (ask) and stuck to the desktop and phone
+# channels. The printed segment is untouched: notifications are a side
+# effect, and with the switch unset nothing below runs at all. The Rust half
+# (tmfzf-board's print_segment) implements the same check on the same cache
+# file, so the two halves cannot disagree.
+# ---------------------------------------------------------------------------
+
+# notify_snoozed <pane_id> — the snooze check point, reserved for P0-6: when
+# the per-session snooze cache lands, this returns 0 for a pane inside its
+# snooze window and its transitions stay silent, exactly like parked. No
+# snooze exists yet, so every pane is loud; the call site keeps the shape.
+notify_snoozed() {
+    return 1
+}
+
+# notify_fire <message> — push one message to every configured channel.
+# Each channel is optional: it is silently skipped when its tool or
+# environment variable is missing, and a channel that fails never fails the
+# status line. The sends run in the background with their own timeouts, so a
+# dead network or a hung notifier cannot freeze tmux's status; the parent
+# exits at once and the orphaned sends are reaped by the system.
+notify_fire() {
+    local msg="$1" q
+    [ -n "$msg" ] || return 0
+    # Desktop: osascript, else notify-send. The AppleScript string literal
+    # gets its backslashes and double quotes escaped first.
+    if command -v osascript >/dev/null 2>&1; then
+        q="${msg//\\/\\\\}"
+        q="${q//\"/\\\"}"
+        ( osascript -e "display notification \"$q\" with title \"tmux-fzf\"" ) \
+            >/dev/null 2>&1 &
+    elif command -v notify-send >/dev/null 2>&1; then
+        ( notify-send "tmux-fzf" "$msg" ) >/dev/null 2>&1 &
+    fi
+    # Phone: an ntfy topic.
+    if [ -n "${TMUX_FZF_NTFY_TOPIC:-}" ] && command -v curl >/dev/null 2>&1; then
+        ( curl -s --max-time 3 -d "$msg" "https://ntfy.sh/${TMUX_FZF_NTFY_TOPIC}" ) \
+            >/dev/null 2>&1 &
+    fi
+    # Phone: a Telegram bot.
+    if [ -n "${TMUX_FZF_TELEGRAM_TOKEN:-}" ] && [ -n "${TMUX_FZF_TELEGRAM_CHAT:-}" ] \
+        && command -v curl >/dev/null 2>&1; then
+        ( curl -s --max-time 3 \
+            "https://api.telegram.org/bot${TMUX_FZF_TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TMUX_FZF_TELEGRAM_CHAT}" \
+            --data-urlencode "text=${msg}" ) >/dev/null 2>&1 &
+    fi
+    return 0
+}
+
+# notify_transitions — diff the snapshot's states against the cache, push
+# this tick's transitions and rewrite the cache. The cache is
+# ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/notify-state, one
+# "<pane id><TAB><state>" row per pane the snapshot lists: ids that leave
+# the snapshot are pruned, a pane's first observation only seeds, and an
+# unchanged state stays silent. A pane currently shown to a client is
+# suppressed; a query that errors or finds no tmux suppresses nothing.
+notify_transitions() {
+    local cache_dir cache_file tab=$'\x09'
+    cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf"
+    cache_file="$cache_dir/notify-state"
+    mkdir -p "$cache_dir" 2>/dev/null
+
+    # The pane each client shows right now — the suppression set.
+    local focused="" ttys tty fp
+    ttys="$(tmux list-clients -F '#{client_tty}' 2>/dev/null)"
+    while IFS= read -r tty; do
+        [ -n "$tty" ] || continue
+        fp="$(tmux display-message -p -t "$tty" '#{pane_id}' 2>/dev/null)"
+        [ -n "$fp" ] && focused+="${fp}"$'\n'
+    done <<< "$ttys"
+
+    # The diff input: S = the session per pane (field 3 of the panes row,
+    # flattened to one line), D = the published detail per pane (already cut
+    # to the display width by the snapshot; flattened and capped at 80
+    # characters here), P = the state per pane, F = the focused panes. The
+    # previous state rides in as the cache file itself.
+    local sin="" din="" p s d
+    while IFS="$sep" read -r p _ s _; do
+        [ -n "$p" ] || continue
+        s="${s//$'\n'/ }"
+        s="${s//$'\t'/ }"
+        sin+="${p}${sep}${s}"$'\n'
+    done <<< "$panes_raw"
+    while IFS="$sep" read -r p d; do
+        [ -n "$p" ] || continue
+        d="${d//$'\n'/ }"
+        d="${d//$'\t'/ }"
+        [ "${#d}" -gt 80 ] && d="${d:0:80}…"
+        din+="${p}${sep}${d}"$'\n'
+    done <<< "$pane_details"
+
+    # One awk pass reads the cache, the focused list and the blocks:
+    # N<TAB>pid<TAB>message per notification, C<TAB>pid<TAB>state per cache
+    # row — the pruned cache holds exactly the panes the snapshot lists.
+    local out line npid nmsg newc nlist
+    out="$(
+        {
+            printf 'S\n%s\n' "$sin"
+            printf 'D\n%s\n' "$din"
+            printf 'P\n%s\n' "$pane_statuses"
+            printf 'F\n%s\n' "$focused"
+        } | awk -v sep="$sep" -v cache="$cache_file" '
+            BEGIN {
+                FS = sep
+                # the previous state: "<pid><TAB><state>" rows; a missing
+                # file leaves the map empty and every pane seeds silently
+                while ((getline line < cache) > 0) {
+                    t = index(line, "\t")
+                    if (t > 1) prev[substr(line, 1, t - 1)] = substr(line, t + 1)
+                }
+                close(cache)
+                blk = ""
+            }
+            $0 == "S" { blk = "S"; next }
+            $0 == "D" { blk = "D"; next }
+            $0 == "P" { blk = "P"; next }
+            $0 == "F" { blk = "F"; next }
+            blk == "S" { p = index($0, sep); if (p > 0) sess[substr($0, 1, p - 1)] = substr($0, p + 1); next }
+            blk == "D" { p = index($0, sep); if (p > 1) det[substr($0, 1, p - 1)] = substr($0, p + 1); next }
+            blk == "F" { if ($0 != "") foc[$0] = 1; next }
+            blk == "P" {
+                p = index($0, sep)
+                if (p == 0) next
+                pid = substr($0, 1, p - 1)
+                state = substr($0, p + 1)
+                new[pid] = state
+                # a pane on a client screen stays silent, cache row and all
+                if (pid in foc) next
+                # first observation seeds the cache silently
+                if (!(pid in prev)) next
+                # an unchanged state stays silent
+                if (prev[pid] == state) next
+                # only ask and stuck are worth a push; ask keeps its
+                # precedence — a stuck pane that turns ask notifies once,
+                # as ask
+                if (state != "ask" && state != "stuck") next
+                label = (state == "ask") ? "needs you" : "stuck"
+                msg = label " in " sess[pid] ": " label
+                if (det[pid] != "") msg = msg " \342\200\224 " det[pid]
+                printf "N\t%s\t%s\n", pid, msg
+            }
+            END {
+                for (pid in new) printf "C\t%s\t%s\n", pid, new[pid]
+            }'
+    )"
+
+    newc=""; nlist=""
+    while IFS= read -r line; do
+        case "$line" in
+            C"$tab"*) newc+="${line#C$tab}"$'\n' ;;
+            N"$tab"*)
+                npid="${line#N$tab}"
+                nmsg="${npid#*$tab}"
+                npid="${npid%%$tab*}"
+                # the snooze check point (P0-6): a snoozed pane stays
+                # silent; no snooze exists yet, so this never fires today
+                notify_snoozed "$npid" || nlist+="${nmsg}"$'\n'
+                ;;
+        esac
+    done <<< "$out"
+
+    # rewrite the cache: pruned to the panes the snapshot lists, sorted for
+    # a deterministic file, written atomically through a temp file
+    printf '%s' "$newc" | LC_ALL=C sort > "$cache_file.tmp" 2>/dev/null \
+        && mv -f "$cache_file.tmp" "$cache_file" 2>/dev/null
+    # then push this tick's transitions
+    while IFS= read -r nmsg; do
+        [ -n "$nmsg" ] && notify_fire "$nmsg"
+    done <<< "$nlist"
+    return 0
+}
+
 # The state filter: which agent states the tree and the pickable rows show.
 # TMUX_FZF_PANE_STATE (comma separated) sets it for a run; the switch
 # picker's ctrl-x bind cycles it in place through the cache dir, and that
@@ -1910,6 +2089,12 @@ case "$mode" in
     status)
         compute_snapshot
         render_status
+        # opt-in transition push: the segment is already printed, and the
+        # notifications ride this tick's snapshot alone — a side effect
+        # that never changes what was printed
+        if [ "${TMUX_FZF_NOTIFY:-}" = "1" ]; then
+            notify_transitions
+        fi
         ;;
     agents)
         # One line per agent pane — id, target, path, kind, state, parent

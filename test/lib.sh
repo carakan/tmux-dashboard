@@ -36,9 +36,12 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           STUB_DM_DEFAULT STUB_LIST_WINDOWS STUB_DEAD_PANES STUB_ALIVE_SESSIONS \
           STUB_FZF_ANSWERS \
           TMUX_FZF_SEND_FORCE TMUX_FZF_NO_RUST \
+          TMUX_FZF_NOTIFY TMUX_FZF_NTFY_TOPIC TMUX_FZF_TELEGRAM_TOKEN \
+          TMUX_FZF_TELEGRAM_CHAT \
           STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_PANE_PATH_4 \
           STUB_SESSION_NAME \
           STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH STUB_LAST_OUT \
+          STUB_CLIENT_TTYS STUB_FOCUS_TTY STUB_FOCUS_PANE STUB_NOTIFY_LOG \
           STUB_LAST_OUT_0 STUB_LAST_OUT_1 STUB_LAST_OUT_2 STUB_LAST_OUT_3 \
           STUB_LAST_OUT_4 STUB_LAST_OUT_5 \
           STUB_PANE_TITLE STUB_PANE_TITLE_0 STUB_PANE_TITLE_1 STUB_PANE_TITLE_2 \
@@ -98,7 +101,17 @@ case "\$1" in
             *'#S:#{window_index}.#{pane_index}'*) echo "\${STUB_CURRENT:-dev:2.1}" ;;
             # STUB_PANE_VANISHED empties the answer: a pane that died
             # between two probes reads as gone, not as another pane.
-            *'#{pane_id}'*) [ -n "\${STUB_PANE_VANISHED:-}" ] || echo "\${STUB_PANE_ID:-%1}" ;;
+            # STUB_FOCUS_TTY/STUB_FOCUS_PANE answer the notification
+            # focus probe: a query for the named client tty reports the
+            # pane that client shows, so the notifier's suppression has
+            # something to suppress.
+            *'#{pane_id}'*)
+              if [ -n "\${STUB_FOCUS_TTY:-}" ] \
+                  && printf '%s' "\$*" | grep -q -- "-t \${STUB_FOCUS_TTY} "; then
+                  echo "\${STUB_FOCUS_PANE:-%1}"
+              else
+                  [ -n "\${STUB_PANE_VANISHED:-}" ] || echo "\${STUB_PANE_ID:-%1}"
+              fi ;;
             *'#{session_name}:#{window_index}'*)
                 case "\$*" in
                   *"-t %3"*) echo "dev:3" ;;
@@ -193,6 +206,10 @@ case "\$1" in
         *) : ;;
       esac ;;
   list-sessions) printf 'dev\nops\n' ;;
+  # Knob-gated: STUB_CLIENT_TTYS (one tty per line) is the client list the
+  # notification focus probe reads. Unset, no client exists and the probe
+  # suppresses nothing.
+  list-clients) [ -n "\${STUB_CLIENT_TTYS:-}" ] && printf '%s\n' "\$STUB_CLIENT_TTYS" ;;
   # Knob-gated: STUB_LIST_WINDOWS carries "N: name" lines for the break
   # action's window-index probe. Unset, list-windows answers nothing.
   list-windows) [ -n "\${STUB_LIST_WINDOWS:-}" ] && printf '%s\n' "\$STUB_LIST_WINDOWS" ;;

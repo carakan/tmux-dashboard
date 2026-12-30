@@ -1040,6 +1040,9 @@ struct Snapshot {
     statuses: Vec<(String, String)>,
     /// pane id -> published detail.
     details: std::collections::HashMap<String, String>,
+    /// pane id -> session name: the transition push names the session in
+    /// its message, the same slot the bash half reads from its panes rows.
+    sessions: std::collections::HashMap<String, String>,
     /// pane ids whose running state came from the native process check: the
     /// status segment counts agent panes only, so they are skipped there
     nbusy: Vec<String>,
@@ -1191,6 +1194,14 @@ fn build_snapshot() -> io::Result<Snapshot> {
                 raw.push('\n');
             }
             panes_raw = raw;
+        }
+    }
+    // pane id -> session name for the notification push: field 3 of the
+    // panes rows, the same slot the bash half reads
+    let mut sessions: std::collections::HashMap<String, String> = Default::default();
+    for row in &rows {
+        if row.len() >= 3 {
+            sessions.insert(row[0].clone(), row[2].clone());
         }
     }
     let mut agent_rows: Vec<String> = Vec::new();
@@ -1821,6 +1832,7 @@ fn build_snapshot() -> io::Result<Snapshot> {
         text: out,
         statuses,
         details,
+        sessions,
         nbusy,
     })
 }
@@ -2543,7 +2555,200 @@ fn print_segment() -> io::Result<()> {
         out.push_str("\u{1b}[0m");
     }
     print!("{out}");
+    // opt-in transition push: a side effect of this tick's snapshot — the
+    // printed segment is untouched, and with TMUX_FZF_NOTIFY unset nothing
+    // below runs at all
+    if std::env::var("TMUX_FZF_NOTIFY").as_deref() == Ok("1") {
+        notify_transitions(&snap);
+    }
     Ok(())
+}
+
+// ---------------------------------------------------- transition notifications
+//
+// Opt-in (TMUX_FZF_NOTIFY=1) transition push: the status tick diffs every
+// pane's state against the notify-state cache and pushes the transitions
+// into "needs you" (ask) and stuck to the desktop and phone channels. The
+// check rides the snapshot print_segment just built — one tick, one
+// snapshot — and the printed segment is untouched. The bash half
+// (.pane-render notify_transitions) implements the same check on the same
+// cache file, so the two halves cannot disagree.
+
+/// The snooze check point, reserved for P0-6: when the per-session snooze
+/// cache lands, a pane inside its snooze window returns true here and its
+/// transitions stay silent, exactly like parked. No snooze exists yet, so
+/// every pane is loud; the call site keeps the shape.
+fn notify_snoozed(_pid: &str) -> bool {
+    false
+}
+
+/// Push one message to every configured channel. Each channel is optional:
+/// it is silently skipped when its tool or environment variable is missing,
+/// and a channel that fails never fails the status line. The sends are
+/// detached — spawn and drop, with the pipes nulled so tmux's status pipe
+/// closes with the parent — so a dead network or a hung notifier cannot
+/// freeze the status line.
+fn notify_fire(msg: &str) {
+    // Desktop: osascript, else notify-send. A spawn failure (the tool is
+    // absent) falls through to the next candidate; the AppleScript string
+    // literal gets its backslashes and double quotes escaped first.
+    let script = format!(
+        "display notification \"{}\" with title \"tmux-fzf\"",
+        msg.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    let desktop = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if desktop.is_err() {
+        let _ = std::process::Command::new("notify-send")
+            .args(["tmux-fzf", msg])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    // Phone: an ntfy topic.
+    if let Ok(topic) = std::env::var("TMUX_FZF_NTFY_TOPIC") {
+        if !topic.is_empty() {
+            let _ = std::process::Command::new("curl")
+                .args([
+                    "-s",
+                    "--max-time",
+                    "3",
+                    "-d",
+                    msg,
+                    &format!("https://ntfy.sh/{topic}"),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
+    // Phone: a Telegram bot.
+    let token = std::env::var("TMUX_FZF_TELEGRAM_TOKEN").unwrap_or_default();
+    let chat = std::env::var("TMUX_FZF_TELEGRAM_CHAT").unwrap_or_default();
+    if !token.is_empty() && !chat.is_empty() {
+        let _ = std::process::Command::new("curl")
+            .args([
+                "-s",
+                "--max-time",
+                "3",
+                &format!("https://api.telegram.org/bot{token}/sendMessage"),
+                "--data-urlencode",
+                &format!("chat_id={chat}"),
+                "--data-urlencode",
+                &format!("text={msg}"),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+/// Diff the snapshot's states against the cache, push this tick's
+/// transitions and rewrite the cache. The cache is
+/// ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/notify-state, one
+/// "<pane id><TAB><state>" row per pane the snapshot lists: ids that leave
+/// the snapshot are pruned, a pane's first observation only seeds, and an
+/// unchanged state stays silent. A pane currently shown to a client is
+/// suppressed; a query that errors or finds no tmux suppresses nothing.
+fn notify_transitions(snap: &Snapshot) {
+    let cache_dir = cache_home().join("tmux-fzf");
+    let cache_file = cache_dir.join("notify-state");
+    // the previous state: "<pid><TAB><state>" rows; a missing file leaves
+    // the map empty and every pane seeds silently
+    let mut prev: std::collections::HashMap<String, String> = Default::default();
+    if let Ok(text) = std::fs::read_to_string(&cache_file) {
+        for line in text.lines() {
+            if let Some(t) = line.find('\t') {
+                if t > 0 {
+                    prev.insert(line[..t].to_string(), line[t + 1..].to_string());
+                }
+            }
+        }
+    }
+    // the pane each client shows right now — the suppression set
+    let mut focused: std::collections::HashSet<String> = Default::default();
+    if let Some(out) = tmux_cmd(&["list-clients", "-F", "#{client_tty}"]) {
+        for tty in out.lines() {
+            let tty = tty.trim();
+            if tty.is_empty() {
+                continue;
+            }
+            if let Some(pid) = tmux_cmd(&["display-message", "-p", "-t", tty, "#{pane_id}"]) {
+                let pid = pid.trim();
+                if !pid.is_empty() {
+                    focused.insert(pid.to_string());
+                }
+            }
+        }
+    }
+    let mut new: Vec<(String, String)> = Vec::new();
+    let mut msgs: Vec<String> = Vec::new();
+    for (pid, state) in &snap.statuses {
+        new.push((pid.clone(), state.clone()));
+        // a pane on a client screen stays silent, cache row and all
+        if focused.contains(pid.as_str()) || notify_snoozed(pid) {
+            continue;
+        }
+        // first observation seeds the cache silently; an unchanged state
+        // stays silent
+        match prev.get(pid.as_str()) {
+            None => continue,
+            Some(p) if p == state => continue,
+            _ => {}
+        }
+        // only ask and stuck are worth a push; ask keeps its precedence —
+        // a stuck pane that turns ask notifies once, as ask
+        let label = match state.as_str() {
+            "ask" => "needs you",
+            "stuck" => "stuck",
+            _ => continue,
+        };
+        let sess = snap
+            .sessions
+            .get(pid.as_str())
+            .map(String::as_str)
+            .unwrap_or("");
+        let mut msg = format!("{label} in {sess}: {label}");
+        if let Some(d) = snap.details.get(pid.as_str()) {
+            if !d.is_empty() {
+                let d: String = d
+                    .chars()
+                    .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
+                    .collect();
+                let d: String = if d.chars().count() > 80 {
+                    let mut cut: String = d.chars().take(80).collect();
+                    cut.push('\u{2026}');
+                    cut
+                } else {
+                    d
+                };
+                msg.push_str(" \u{2014} ");
+                msg.push_str(&d);
+            }
+        }
+        msgs.push(msg);
+    }
+    // rewrite the cache: pruned to the panes the snapshot lists, sorted for
+    // a deterministic file, written atomically through a temp file
+    let mut lines: Vec<String> = new.iter().map(|(p, s)| format!("{p}\t{s}")).collect();
+    lines.sort();
+    let body = if lines.is_empty() {
+        String::new()
+    } else {
+        lines.join("\n") + "\n"
+    };
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let tmp = cache_file.with_file_name("notify-state.tmp");
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &cache_file);
+    }
+    // then push this tick's transitions
+    for m in &msgs {
+        notify_fire(m);
+    }
 }
 
 // ------------------------------------------------------------- quota parsers

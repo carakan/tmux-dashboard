@@ -281,7 +281,41 @@ call in that list:
 set -g @onedark_widgets "#(prefix_highlight) #($TMUX_FZF_DIR/scripts/.status)"
 ```
 
-The counts follow the same precedence as the tree: what the pane shows now outranks the sidecar hint, and the sidecar's exact state replaces inference only while it is fresh. It is read-only, and no variable changes its behavior.
+The counts follow the same precedence as the tree: what the pane shows now outranks the sidecar hint, and the sidecar's exact state replaces inference only while it is fresh. It is read-only, and no variable changes what it prints.
+
+### Transition notifications (opt-in)
+
+`TMUX_FZF_NOTIFY=1` turns the status tick into an event source: the same
+snapshot the segment prints is diffed against
+`${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/notify-state` — one `<pane id><TAB><state>`
+row per pane, rewritten atomically on every tick — and every transition
+**into** `ask` or `stuck` pushes one notification. The segment's printout
+itself never changes, and with the switch unset nothing runs at all.
+
+The message is one line, `<kind> in <session>: <label>` — `needs you in
+dev: needs you — approve the rm -rf`, or `stuck in ops: stuck` when the pane
+publishes no detail — the label being the state word plus the pane's
+published detail, clipped to 80 characters.
+
+The first tick only seeds the cache; an unchanged state stays silent; a pane
+you are looking at stays silent — the pane shown to any client is resolved
+through `list-clients` and never notifies; and a pane that leaves and
+re-enters `ask` notifies again. A stuck pane that turns `ask` notifies once,
+as `needs you`: ask keeps its precedence.
+
+Each channel is optional and silently skipped when its tool or variable is
+missing, and the sends run in the background with their own timeouts, so a
+dead network never freezes the status line:
+
+- **desktop**: macOS `osascript` notifications, else `notify-send`;
+- **phone (ntfy)**: `TMUX_FZF_NTFY_TOPIC` posts to `https://ntfy.sh/<topic>`;
+- **phone (Telegram)**: `TMUX_FZF_TELEGRAM_TOKEN` + `TMUX_FZF_TELEGRAM_CHAT`
+  post through the bot's `sendMessage`.
+
+The diff, the cache and the message are implemented twice — once in
+`scripts/.pane-render` and once in the Rust board's `segment` — on the same
+file, and the test suite pins the two halves byte-identical. Per-session
+snooze will silence snoozed panes through the same check point.
 
 ## Fzf Behavior
 
@@ -663,6 +697,10 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_COLOR_<STATE>` | bold color per state | A state's color: an ANSI/256 code (`33`) or `#RRGGBB`. The `ask` blink variant is derived by swapping bold for dim, so a re-skinned state keeps pulsing. `native` (`TMUX_FZF_COLOR_NATIVE`, default `34` blue) colors the native process glyph and its session counts. |
 | `TMUX_FZF_STUCK_SECS` | `600` | Seconds the agent's process tree may burn no CPU while its spinner keeps rotating, before the pane reads `⚠` stuck. `0` demotes on the second render; the two samples live in a cache, not a daemon. |
 | `TMUX_FZF_SEND_FORCE` | *(unset)* | `1` lets `agent-hub.sh send` type into a pane whose contract state is `ask`, `stuck` or `running` — without it those states refuse the send. The gate re-runs immediately before the write, so a pane that died in between still refuses. |
+| `TMUX_FZF_NOTIFY` | *(unset)* | `1` turns on transition notifications: the status tick diffs the snapshot it already computes against the notify-state cache and pushes every transition into `needs you` (ask) or `stuck` to the desktop and phone channels (see [Transition notifications](#transition-notifications-opt-in)). Any other value is off. |
+| `TMUX_FZF_NTFY_TOPIC` | *(unset)* | ntfy topic for phone push: with `TMUX_FZF_NOTIFY=1`, transitions post to `https://ntfy.sh/<topic>` through `curl` (see [Transition notifications](#transition-notifications-opt-in)). |
+| `TMUX_FZF_TELEGRAM_TOKEN` | *(unset)* | Telegram bot token for phone push; together with `TMUX_FZF_TELEGRAM_CHAT` it posts transitions through the bot's `sendMessage` (see [Transition notifications](#transition-notifications-opt-in)). |
+| `TMUX_FZF_TELEGRAM_CHAT` | *(unset)* | Telegram chat id for the bot push above; both variables must be set for the channel to fire. |
 | `TMUX_FZF_MENU_USAGE` | `1` | `1` puts the plan-quota line in the menu header when a provider reports limits; the header is omitted entirely when nobody is logged in. `0` skips the probe. |
 | `TMUX_FZF_QUOTA_TIMEOUT` | `15` | Seconds a quota probe may take; the menu header caps it at `6` so opening the menu never waits on a dead network. |
 | `TMUX_FZF_PANE_STATE` | *(unset)* | Comma-separated agent states the pane tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`); unset shows every state. `ctrl-x` in the switch picker cycles the filter live — see [Filtering by agent state](#filtering-by-agent-state) |
