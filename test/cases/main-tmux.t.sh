@@ -7,10 +7,11 @@
 # then the shell env var, then the HOME default), the unconditional
 # set-environment line, the launch-key bind (default F; TMUX_FZF_LAUNCH_KEY
 # from global or shell env replaces it) carrying TMUX_FZF_CLIENT{,_WIDTH,_HEIGHT}
-# and main.sh, the M-k/M-j agent-nav binds, the per-event MRU hook guards
-# (set when absent, not re-set when the hook survives, nothing set when both
-# survive), the pane-exited revive guard, and the old-tmux failure path: a
-# rejected pane-exited set-hook leaves main.tmux exit 0 and silent.
+# and main.sh, the M-k/M-j agent-nav binds, the per-event MRU and ack hook
+# guards (each family set when absent, not re-set when it survives, a
+# surviving family not masking the other), the pane-exited revive guard, and
+# the old-tmux failure path: a rejected pane-exited set-hook leaves main.tmux
+# exit 0 and silent.
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 export STUB_TMUX_LOG="$SANDBOX/tmux.log"
@@ -103,7 +104,7 @@ run_main -u TMUX_FZF_LAUNCH_KEY TMUX_FZF_LAUNCH_KEY=J
 assert_contains "TMUX_FZF_LAUNCH_KEY from the shell env replaces the launch key" \
     "bind-key J run-shell -b TMUX_FZF_CLIENT='#{client_tty}'" "$LOG"
 
-# --- MRU hooks: installed per event when absent ------------------------------
+# --- MRU + ack hooks: installed per event when absent ------------------------
 run_main -u TMUX_FZF_LAUNCH_KEY STUB_GLOBAL_TMUX_FZF_DIR=/hook/dir
 assert_contains "after-select-pane gets the mru record hook when none exists" \
     "set-hook -ag after-select-pane run-shell -b '/hook/dir/scripts/mru.sh record #{pane_id}'" \
@@ -111,21 +112,46 @@ assert_contains "after-select-pane gets the mru record hook when none exists" \
 assert_contains "after-select-window gets the mru record hook when none exists" \
     "set-hook -ag after-select-window run-shell -b '/hook/dir/scripts/mru.sh record #{pane_id}'" \
     "$LOG"
+assert_contains "after-select-pane gets the ack-record hook when none exists" \
+    "set-hook -ag after-select-pane run-shell -b '/hook/dir/scripts/.ack-record #{pane_id}'" \
+    "$LOG"
+assert_contains "after-select-window gets the ack-record hook when none exists" \
+    "set-hook -ag after-select-window run-shell -b '/hook/dir/scripts/.ack-record #{pane_id}'" \
+    "$LOG"
 
-# --- per-event guard: one surviving hook must not mask the other event -------
+# --- per-event guard: a surviving family must not mask the other event -------
 run_main -u TMUX_FZF_LAUNCH_KEY STUB_GLOBAL_TMUX_FZF_DIR=/hook/dir \
     STUB_HOOKS_PANE="after-select-pane run-shell -b '/hook/dir/scripts/mru.sh record #{pane_id}'"
 assert_contains "a surviving pane hook does not mask the missing window hook" \
     "set-hook -ag after-select-window run-shell -b '/hook/dir/scripts/mru.sh record #{pane_id}'" \
     "$LOG"
-assert_eq "the surviving pane hook is not re-set" "0" \
-    "$(printf '%s\n' "$LOG" | grep -c '^set-hook -ag after-select-pane' || true)"
+assert_eq "the surviving mru hook is not re-set" "0" \
+    "$(printf '%s\n' "$LOG" | grep -c 'after-select-pane .*mru.sh record' || true)"
+assert_contains "a surviving mru hook does not mask the missing ack hook" \
+    "set-hook -ag after-select-pane run-shell -b '/hook/dir/scripts/.ack-record #{pane_id}'" \
+    "$LOG"
+assert_contains "the other event gets both of its hooks" \
+    "set-hook -ag after-select-window run-shell -b '/hook/dir/scripts/.ack-record #{pane_id}'" \
+    "$LOG"
 
-# --- re-source idempotence: both hooks survive, nothing is set ---------------
+# --- the ack guard: a complete pane event is not re-set, a foreign hook ------
+# --- on the same event survives untouched -------------------------------------
+PANE_HOOKS=$'after-select-pane run-shell -b \'/hook/dir/scripts/mru.sh record #{pane_id}\'\nafter-select-pane run-shell -b \'/hook/dir/scripts/.ack-record #{pane_id}\'\nafter-select-pane run-shell -b \'/other/plugin/hook.sh #{pane_id}\''
 run_main -u TMUX_FZF_LAUNCH_KEY STUB_GLOBAL_TMUX_FZF_DIR=/hook/dir \
-    STUB_HOOKS_PANE="after-select-pane run-shell -b '/hook/dir/scripts/mru.sh record #{pane_id}'" \
-    STUB_HOOKS_WINDOW="after-select-window run-shell -b '/hook/dir/scripts/mru.sh record #{pane_id}'"
-assert_eq "re-sourcing with both hooks present sets neither" "0" \
+    "STUB_HOOKS_PANE=$PANE_HOOKS"
+assert_eq "a surviving ack hook is not re-set" "0" \
+    "$(printf '%s\n' "$LOG" | grep -c 'after-select-pane .*\.ack-record' || true)"
+assert_eq "a complete pane event sets neither family" "0" \
+    "$(printf '%s\n' "$LOG" | grep -c '^set-hook -ag after-select-pane' || true)"
+assert_eq "the empty window event still gets both of its hooks" "2" \
+    "$(printf '%s\n' "$LOG" | grep -c '^set-hook -ag after-select-window' || true)"
+
+# --- re-source idempotence: both families survive, nothing is set ------------
+PANE_HOOKS=$'after-select-pane run-shell -b \'/hook/dir/scripts/mru.sh record #{pane_id}\'\nafter-select-pane run-shell -b \'/hook/dir/scripts/.ack-record #{pane_id}\''
+WIN_HOOKS=$'after-select-window run-shell -b \'/hook/dir/scripts/mru.sh record #{pane_id}\'\nafter-select-window run-shell -b \'/hook/dir/scripts/.ack-record #{pane_id}\''
+run_main -u TMUX_FZF_LAUNCH_KEY STUB_GLOBAL_TMUX_FZF_DIR=/hook/dir \
+    "STUB_HOOKS_PANE=$PANE_HOOKS" "STUB_HOOKS_WINDOW=$WIN_HOOKS"
+assert_eq "re-sourcing with both hook families present sets neither" "0" \
     "$(printf '%s\n' "$LOG" | grep -c '^set-hook -ag after-select' || true)"
 
 # --- revive hook: installed when absent, guarded when present ----------------

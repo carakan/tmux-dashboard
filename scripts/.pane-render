@@ -1233,6 +1233,12 @@ compute_snapshot() {
     # persistent capture samples for the spinner rotation check (one file per
     # pane, written by the busy branch below): same cache root, same reason
     mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap" 2>/dev/null
+    # per-pane acknowledgement cache (P0-7): one file per pane under ack/
+    # holding the epoch of the last look — the after-select-pane hook and
+    # agent-hub ack write it, and the state pass below clears an ask or a
+    # done whose evidence predates it
+    ack_dir="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/ack"
+    mkdir -p "$ack_dir" 2>/dev/null
     tas_now=$(date +%s)
     # Per-session snooze (P0-6): one reader pass loads the active entries
     # into a plain string map — bash 3.2 carries no associative arrays —
@@ -1258,6 +1264,10 @@ compute_snapshot() {
         state=""
         finish_lo=""
         pub_detail=""
+        # the evidence timestamp of the current ask, when it comes from the
+        # sidecar or the transcript adapter (P0-7 ack): the capture-inferred
+        # states fall back to the pane's last output at the comparison
+        ack_evid=""
         if [[ "$pdead" == "1" ]]; then
             state=dead
         elif [[ " $agent_roots " == *" ${_proot} "* || -n "$tas_dir" && -f "$tas_dir/panes/${_psess}_${pid}.agent" ]]; then
@@ -1324,6 +1334,11 @@ compute_snapshot() {
                         # the transcript's last write is the finish instant:
                         # a done pair ages out of the done window on its own
                         [[ "$state" == "done" ]] && file_mtime "$tr" && finish_lo="$_file_mtime"
+                        # Ack on view (P0-7): the transcript's own mtime is
+                        # the evidence of an ask — read it only when an ack
+                        # file exists, so the unacked path pays no stat
+                        [[ "$state" == "ask" && -f "$ack_dir/$pid" ]] \
+                            && file_mtime "$tr" && ack_evid="$_file_mtime"
                     fi
                 fi
             fi
@@ -1351,7 +1366,11 @@ compute_snapshot() {
                         if [[ "$sf" == fresh ]]; then
                             case "$status" in
                                 working) state=running ;;
-                                ask) state=ask ;;
+                                # the sidecar's own mtime — status_fresh's
+                                # stat, already in hand — is the evidence of
+                                # the question the ack comparison (P0-7)
+                                # reads
+                                ask) state=ask; ack_evid="$_file_mtime" ;;
                                 wait) state=wait ;;
                                 done) state=done; file_mtime "$status_file" && finish_lo=$_file_mtime ;;
                             esac
@@ -1473,6 +1492,30 @@ compute_snapshot() {
                 finish_state "$pid" "$finish_lo"
             elif [[ "$state" == "running" || "$state" == "stuck" || "$state" == "ask" ]]; then
                 [[ -f "$cache_dir/finished/$pid" ]] && rm -f "$cache_dir/finished/$pid"
+            fi
+            # Ack on view (P0-7): looking at a pane acknowledges its
+            # attention. An ask or a done whose evidence predates the ack —
+            # the sidecar's or the transcript's mtime (ack_evid), else the
+            # pane's last output — downgrades to ready with the published
+            # detail dropped; evidence newer than the ack keeps the state,
+            # and an unavailable evidence timestamp fails open. Every other
+            # state is untouched, and a pane with no ack file behaves
+            # exactly as before. The snooze pin below still outranks this
+            # (P0-6), and the notification diff reads the downgraded state,
+            # so an acknowledged pane fires nothing.
+            if [[ "$state" == "ask" || "$state" == "done" ]] && [[ -f "$ack_dir/$pid" ]]; then
+                ack_a="$(< "$ack_dir/$pid")"
+                if [[ "$ack_a" =~ ^[0-9]+$ ]]; then
+                    ack_e="$ack_evid"
+                    if [[ -z "$ack_e" && "$state" == "done" ]]; then
+                        ack_e="$finish_lo"
+                    fi
+                    [[ -n "$ack_e" ]] || ack_e="$_plastout"
+                    if [[ "$ack_e" =~ ^[0-9]+$ ]] && (( ack_e <= ack_a )); then
+                        state=ready
+                        pub_detail=""
+                    fi
+                fi
             fi
         else
             # Native process state: a pane with no agent whose foreground

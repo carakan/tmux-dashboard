@@ -48,14 +48,22 @@ tmux bind-key "$launch_key" run-shell -b \
 # so the hooks can stay installed and the feature comes back without a
 # reload.
 #
+# The same switch also records an acknowledgement (scripts/.ack-record):
+# looking at a pane clears its needs-you / done attention until the agent
+# produces new evidence (see the README's acknowledge section).
+#
 # -a appends instead of replacing: without it, loading this plugin would
 # destroy any after-select-pane/after-select-window hook another plugin (or
-# the user) had set. The guard is per event — checking the whole hook list
-# would let one surviving hook mask the other event — and keeps re-sourcing
-# from stacking duplicates.
+# the user) had set. The guard is per event and per hook family — checking
+# the whole hook list would let one surviving hook mask the other event or
+# the other family — and keeps re-sourcing from stacking duplicates.
 for hook in after-select-pane after-select-window; do
-    if ! tmux show-hooks -g "$hook" 2>/dev/null | grep -q "$plugin_dir/scripts/mru.sh record"; then
+    hooks="$(tmux show-hooks -g "$hook" 2>/dev/null)"
+    if ! printf '%s\n' "$hooks" | grep -q "$plugin_dir/scripts/mru.sh record"; then
         tmux set-hook -ag "$hook" "run-shell -b '$plugin_dir/scripts/mru.sh record #{pane_id}'"
+    fi
+    if ! printf '%s\n' "$hooks" | grep -q "$plugin_dir/scripts/.ack-record"; then
+        tmux set-hook -ag "$hook" "run-shell -b '$plugin_dir/scripts/.ack-record #{pane_id}'"
     fi
 done
 

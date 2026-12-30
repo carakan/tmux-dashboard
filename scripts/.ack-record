@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#
+# Target of the after-select-pane / after-select-window hooks (installed by
+# main.tmux): record the moment a pane was looked at, so the pane tree, the
+# status segment and the board can clear its needs-you / done attention
+# until the agent produces new evidence. One file per pane under the cache
+# root holds a single epoch-seconds integer — the moment of the
+# acknowledgement — written atomically (temp file + rename, the pattern the
+# other render caches use). A pane with no such file behaves exactly as
+# before; the comparison itself lives in .pane-render's state pass and in
+# the rust board's build_snapshot.
+#
+#   .ack-record [pane_id]    record one pane (default: the current pane)
+
+pane_id="${1:-$(tmux display-message -p '#{pane_id}' 2>/dev/null)}"
+[ -n "$pane_id" ] || exit 0
+
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/ack"
+mkdir -p "$dir" 2>/dev/null
+tmp="$dir/$pane_id.tmp"
+printf '%s\n' "$(date +%s)" >"$tmp" 2>/dev/null && mv -f "$tmp" "$dir/$pane_id" 2>/dev/null
+exit 0

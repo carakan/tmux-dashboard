@@ -208,6 +208,8 @@ Above the sidecar sits a stronger first entry for **omp** panes: the **transcrip
 
 A finished turn shows the **done** glyph (`✓`) only for `TMUX_FZF_DONE_SECS` seconds (default 60) after the agent finished work, then reads **ready** (`󰺃`): the finish instant is the sidecar status file's mtime for the exact `done` state, otherwise tmux's `pane_last_output_time` (tmux ≥ 3.8); on older tmux a marker in the renderer cache records the first observation, so the icon still ages out. `done` therefore means "a turn just ended", `ready` means "at the prompt, nothing running".
 
+Looking at a pane **acknowledges** its attention: the `after-select-pane` / `after-select-window` hooks record the moment you switch to a pane (`scripts/.ack-record`), and `agent-hub.sh ack [pane|all]` records it on demand. The look lands in `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/ack/<pane id>` as a single epoch, and from then on a **needs you** or **done** whose evidence — the sidecar's or the transcript's mtime, else the pane's last output — predates that moment reads **ready** with its published detail dropped. New evidence after the look (the agent asks again, finishes again, or produces output) re-lights the state; a snooze still outranks an acknowledgement.
+
 **Native processes** get their own busy glyph: a pane with no agent whose foreground command is not a shell (`zsh`, `bash`, `sh`, `dash`, `fish`, `ksh`, `mksh`, `csh`, `tcsh`, `nu`, `elvish`, `xonsh`) reads **running** with the static process glyph `` (not the animated agent spinner — there is no agent loop to watch) — a pane running `ruby` (e.g. a Homebrew install), `ssh`, `nvim`, `top` … while a shell at its prompt stays stateless. These panes are not agents: the `agents` contract and the `.status` segment stay agent-only. A pane whose command is `ssh` shows its destination — `ssh macbook` instead of a bare `ssh` — parsed from the ssh process's argv under the pane.
 
 | glyph | meaning |
@@ -665,6 +667,7 @@ bind-key C-a run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-hub.sh list'
 | --- | --- |
 | `list` | one line per live agent pane: id, target, path, kind, state |
 | `state <pane>` | the pane's state — sidecar first, inference otherwise |
+| `ack [pane\|all]` | record that you looked at the pane (no argument: the current one) — its needs-you/done attention clears until new evidence arrives; `all` acknowledges every ask/done pane at once |
 | `send <pane> <text>` | type `text` into the pane and press Enter — gated on the agents contract: `ask`, `stuck` and `running` refuse unless `TMUX_FZF_SEND_FORCE=1`, and the target is re-validated right before the write |
 | `wait <pane> [secs]` | block until the pane is no longer running (default 900 s) |
 | `spawn <kind> [path]` | start an agent in a new window and record the lineage |

@@ -8,6 +8,11 @@
 #   agent-hub.sh list [--json]         every agent: kind, state, target, path
 #                                     with parent link, role and agent pid
 #   agent-hub.sh state <pane>           one pane's state (working/ask/ready/…)
+#   agent-hub.sh ack [pane|all]         acknowledge looking at a pane (no
+#                                     argument: the current pane): its
+#                                     needs-you/done attention clears until
+#                                     new evidence arrives; all acks every
+#                                     ask/done pane at once
 #   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
 #                                     (gated: ask/stuck/running refuse unless
 #                                     TMUX_FZF_SEND_FORCE=1)
@@ -94,16 +99,38 @@ cmd_state() {
     if [ -f "$f" ]; then
         st=$(head -1 "$f" 2>/dev/null | tr -d '[:space:]')
         st="${st%%$sep*}"
+        # Ack on view (P0-7): an ack at least as recent as the sidecar's own
+        # mtime clears an ask or a done — the same rule the snapshot applies
+        ack_a=""
+        lo=""
         case "$st" in
-            working|ask) printf '%s\n' "$st"; return 0 ;;
-            done)
-                # finished only for TMUX_FZF_DONE_SECS after the turn ended
-                # (the status file's mtime is the hook's Stop instant), then
-                # ready
+            ask|done)
+                ack_f="$cache/tmux-fzf/ack/$pane"
+                if [ -f "$ack_f" ]; then
+                    ack_a=$(head -1 "$ack_f" 2>/dev/null)
+                    case "$ack_a" in "" | *[!0-9]*) ack_a="" ;; esac
+                fi
                 lo=$(date -r "$f" +%s 2>/dev/null) || lo=""
                 [ -n "$lo" ] || lo=$(stat -c %Y "$f" 2>/dev/null) || lo=""
                 [ -n "$lo" ] || lo=$(stat -f %m "$f" 2>/dev/null) || lo=""
-                if [ -n "$lo" ] && [ $((now - lo)) -le "${TMUX_FZF_DONE_SECS:-60}" ]; then
+                ;;
+        esac
+        case "$st" in
+            working) printf 'working\n'; return 0 ;;
+            ask)
+                if [ -n "$ack_a" ] && [ -n "$lo" ] && [ "$lo" -le "$ack_a" ]; then
+                    printf 'ready\n'
+                else
+                    printf 'ask\n'
+                fi
+                return 0 ;;
+            done)
+                # finished only for TMUX_FZF_DONE_SECS after the turn ended
+                # (the status file's mtime is the hook's Stop instant), then
+                # ready — and an ack at least as recent as that instant
+                # clears it immediately
+                if [ -n "$lo" ] && [ $((now - lo)) -le "${TMUX_FZF_DONE_SECS:-60}" ] \
+                    && { [ -z "$ack_a" ] || [ "$lo" -gt "$ack_a" ]; }; then
                     printf 'done\n'
                 else
                     printf 'ready\n'
@@ -125,6 +152,35 @@ cmd_state() {
 hub_agent_state() { # <pane_id>
     "$CURRENT_DIR/.pane-render" agents |
         awk -F "$sep" -v p="$1" '$1 == p { print $5; exit }'
+}
+
+# The ack cache: one file per pane under the cache root holding the epoch of
+# the moment the pane was looked at. Written atomically (temp + rename);
+# .pane-render's state pass and the rust board clear an ask/done whose
+# evidence predates it.
+hub_ack_write() { # <pane_id> <epoch>
+    local pane="$1" ts="$2" d="$cache/tmux-fzf/ack"
+    mkdir -p "$d" 2>/dev/null || return 1
+    printf '%s\n' "$ts" >"$d/$pane.tmp" 2>/dev/null \
+        && mv -f "$d/$pane.tmp" "$d/$pane" 2>/dev/null
+}
+
+cmd_ack() {
+    local target="${1:-}" pane ts
+    ts=$(date +%s)
+    if [ "$target" = "all" ]; then
+        # every pane the agents contract currently carries in ask or done
+        "$CURRENT_DIR/.pane-render" agents 2>/dev/null |
+            while IFS="$sep" read -r id _t _p _k st _rest; do
+                case "$st" in
+                    ask|done) hub_ack_write "$id" "$ts" ;;
+                esac
+            done
+        return 0
+    fi
+    pane="${target:-$(tmux display-message -p '#{pane_id}' 2>/dev/null)}"
+    [ -n "$pane" ] || hub_die 'ack: no pane to acknowledge'
+    hub_ack_write "$pane" "$ts"
 }
 
 cmd_send() {
@@ -493,6 +549,7 @@ case "${1:-}" in
     list)      shift; cmd_list "$@" ;;
     orchestrator) shift; cmd_orchestrator "$@" ;;
     state)     shift; cmd_state "$@" ;;
+    ack)       shift; cmd_ack "$@" ;;
     send)      shift; cmd_send "$@" ;;
     wait)      shift; cmd_wait "$@" ;;
     spawn)     shift; cmd_spawn "$@" ;;

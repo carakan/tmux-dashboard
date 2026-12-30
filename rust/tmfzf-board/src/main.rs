@@ -292,13 +292,6 @@ fn file_mtime_epoch(path: &std::path::Path) -> Option<u64> {
     modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
-fn status_file_fresh(path: &std::path::Path) -> bool {
-    match file_mtime_epoch(path) {
-        Some(m) => now_epoch().saturating_sub(m) <= STATUS_TTL_SECS,
-        None => false,
-    }
-}
-
 /// Seconds a finished turn keeps the done glyph before it reads ready.
 /// Same knob and default as the bash half's TMUX_FZF_DONE_SECS.
 fn done_secs() -> u64 {
@@ -1267,6 +1260,13 @@ fn build_snapshot() -> io::Result<Snapshot> {
     // the pane ids whose running state came from the native process check:
     // the agents contract stays agent-only and skips them
     let mut nbusy: Vec<String> = Vec::new();
+    // Per-pane acknowledgement cache (P0-7): one file per pane under
+    // tmux-fzf/ack holding the epoch of the last look — the
+    // after-select-pane hook and agent-hub ack write it. A pane whose ask
+    // or done evidence predates its ack reads ready; the rule is the bash
+    // half's, one rule in two languages.
+    let ack_dir = cache_home().join("tmux-fzf").join("ack");
+    let _ = std::fs::create_dir_all(&ack_dir);
     for row in &rows {
         if row.len() < 10 {
             continue;
@@ -1288,6 +1288,10 @@ fn build_snapshot() -> io::Result<Snapshot> {
         let _ = (&target, &sess);
         let mut state = String::new();
         let mut finish_ts: Option<u64> = None;
+        // the evidence timestamp of the current ask when it comes from the
+        // sidecar or the transcript adapter (P0-7 ack); the capture-inferred
+        // states fall back to last_out at the comparison
+        let mut ack_evid: Option<u64> = None;
         if dead == "1" {
             state = "dead".into();
         } else if agent_roots.contains(root)
@@ -1475,6 +1479,11 @@ fn build_snapshot() -> io::Result<Snapshot> {
                             if state == "done" {
                                 finish_ts = Some(tmt);
                             }
+                            // Ack on view (P0-7): the transcript's own mtime
+                            // is the evidence of an ask
+                            if state == "ask" {
+                                ack_evid = Some(tmt);
+                            }
                         }
                     }
                 }
@@ -1499,14 +1508,26 @@ fn build_snapshot() -> io::Result<Snapshot> {
                         .unwrap_or_default()
                         .trim()
                         .to_string();
-                    if !status.is_empty() && status_file_fresh(&status_file) {
+                    // The sidecar's own mtime is the evidence of an ask or a
+                    // done — the ack comparison (P0-7) and the done window
+                    // both read it — so one stat serves the freshness check
+                    // and both; a second stat would re-read the same file.
+                    let smtime = file_mtime_epoch(&status_file);
+                    let sfresh = match smtime {
+                        Some(m) => now_epoch().saturating_sub(m) <= STATUS_TTL_SECS,
+                        None => false,
+                    };
+                    if !status.is_empty() && sfresh {
                         match status.as_str() {
                             "working" => state = "running".into(),
-                            "ask" => state = "ask".into(),
+                            "ask" => {
+                                state = "ask".into();
+                                ack_evid = smtime;
+                            }
                             "wait" => state = "wait".into(),
                             "done" => {
                                 // the file's mtime is the hook's Stop instant
-                                finish_ts = file_mtime_epoch(&status_file);
+                                finish_ts = smtime;
                                 state = "done".into();
                             }
                             _ => {}
@@ -1671,6 +1692,35 @@ fn build_snapshot() -> io::Result<Snapshot> {
                 state = finished_state(pid, ts, tas_now, dsecs, &cache_dir).into();
             } else if matches!(state.as_str(), "running" | "stuck" | "ask") {
                 let _ = std::fs::remove_file(cache_dir.join("finished").join(pid));
+            }
+            // Ack on view (P0-7): looking at a pane acknowledges its
+            // attention. An ask or a done whose evidence predates the ack —
+            // the sidecar's or the transcript's mtime (ack_evid), else the
+            // pane's last output — downgrades to ready with the published
+            // detail dropped; evidence newer than the ack keeps the state,
+            // and an unavailable evidence timestamp fails open. Every other
+            // state is untouched, and a pane with no ack file behaves
+            // exactly as before. The snooze pin below still outranks this
+            // (P0-6).
+            if (state == "ask" || state == "done") && ack_dir.join(pid).is_file() {
+                if let Ok(text) = std::fs::read_to_string(ack_dir.join(pid)) {
+                    if let Ok(ack_a) = text.trim().parse::<u64>() {
+                        let evid = if state == "done" {
+                            finish_ts.or_else(|| last_out.parse::<u64>().ok())
+                        } else {
+                            ack_evid.or_else(|| last_out.parse::<u64>().ok())
+                        };
+                        if let Some(e) = evid {
+                            if e <= ack_a {
+                                state = "ready".into();
+                                // the pin publishes no detail: the published
+                                // lines of this pane are dropped again
+                                let head = format!("{pid}{sep}");
+                                pane_details.retain(|d| !d.starts_with(&head));
+                            }
+                        }
+                    }
+                }
             }
         } else {
             // Native process state: a pane with no agent whose foreground
