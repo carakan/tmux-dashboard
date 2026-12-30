@@ -206,11 +206,12 @@ Above the sidecar sits a stronger first entry for **omp** panes: the **transcrip
 
 A finished turn shows the **done** glyph (`✓`) only for `TMUX_FZF_DONE_SECS` seconds (default 60) after the agent finished work, then reads **ready** (`󰐊`): the finish instant is the sidecar status file's mtime for the exact `done` state, otherwise tmux's `pane_last_output_time` (tmux ≥ 3.8); on older tmux a marker in the renderer cache records the first observation, so the icon still ages out. `done` therefore means "a turn just ended", `ready` means "at the prompt, nothing running".
 
-**Native processes** get the busy spinner too: a pane with no agent whose foreground command is not a shell (`zsh`, `bash`, `sh`, `dash`, `fish`, `ksh`, `mksh`, `csh`, `tcsh`, `nu`, `elvish`, `xonsh`) reads **running** — a pane running `ruby` (e.g. a Homebrew install), `ssh`, `nvim`, `top` … spins exactly like an agent, while a shell at its prompt stays stateless. These panes are not agents: the `agents` contract and the `.status` segment stay agent-only. A pane whose command is `ssh` shows its destination — `ssh macbook` instead of a bare `ssh` — parsed from the ssh process's argv under the pane.
+**Native processes** get their own busy glyph: a pane with no agent whose foreground command is not a shell (`zsh`, `bash`, `sh`, `dash`, `fish`, `ksh`, `mksh`, `csh`, `tcsh`, `nu`, `elvish`, `xonsh`) reads **running** with the static process glyph `` (not the animated agent spinner — there is no agent loop to watch) — a pane running `ruby` (e.g. a Homebrew install), `ssh`, `nvim`, `top` … while a shell at its prompt stays stateless. These panes are not agents: the `agents` contract and the `.status` segment stay agent-only. A pane whose command is `ssh` shows its destination — `ssh macbook` instead of a bare `ssh` — parsed from the ssh process's argv under the pane.
 
 | glyph | meaning |
 | --- | --- |
-| `⣽` yellow | coding agent running (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp): a spinner or `esc to interrupt` in its last output lines that keeps rotating between samples, a fresh exact `working` state from tmux-agent-status, or an open turn in an omp transcript (the adapter) — or a **native process** running in the pane (any non-shell foreground command) |
+| `⣽` yellow | coding agent running (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp): a spinner or `esc to interrupt` in its last output lines that keeps rotating between samples, a fresh exact `working` state from tmux-agent-status, or an open turn in an omp transcript (the adapter) |
+| `` yellow | **native process** running in the pane (any non-shell foreground command) — static, the spinner belongs to agent turns; re-skin with `TMUX_FZF_GLYPH_NATIVE` |
 | `⚠` bold red | agent **stuck**: the spinner keeps rotating but the agent's process tree has burned no CPU for `TMUX_FZF_STUCK_SECS` seconds (default 600) — a hung tool call, not a slow one. A fresh exact sidecar state still outranks it |
 | `✓` bold green | agent **done** — a finished turn, shown only for `TMUX_FZF_DONE_SECS` seconds (default 60) after the agent finished work: a fresh exact `done` from tmux-agent-status (aged by its file mtime), a finished turn in an omp transcript (the adapter, aged by the transcript's last write), a frozen spinner remnant, or a pane whose output stopped inside the window (`#{pane_last_output_time}`; on tmux < 3.8 a first-observation marker ages it out). After the window it reads ready |
 | `󰐊` green | agent **ready** — at the prompt, no turn running (formerly *idle*): a pane whose last output is older than the done window, or an inferred no-sign-of-a-turn state that already aged out |
@@ -221,7 +222,7 @@ A finished turn shows the **done** glyph (`✓`) only for `TMUX_FZF_DONE_SECS` s
 | *(none)* | plain shell pane at its prompt — no state is invented for it |
 | `` yellow | the pane you came from — the most recently used pane that is not the current one, or tmux's `{last}` pane when the MRU log is off or empty |
 
-Sessions show aggregate counts (`⣽ 1 ✓ 2 󰐊 3 🔔 1`, a space between each glyph and its count) — agents and native busy panes alike, as the glyphs below them show; single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
+Sessions show aggregate counts (`⣽ 1  2 ✓ 2 󰐊 3 🔔 1`, a space between each glyph and its count) — agent turns (`⣽`) and native processes (``) counted separately, as the glyphs below them show; single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
 
 | variable | default | meaning |
 | --- | --- | --- |
@@ -654,7 +655,7 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_PANE_REFRESH` | `2` | Seconds between live refreshes of the pane board; `0` freezes it. |
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | Seconds between spinner frames (fractional allowed, `0.05` = 20 fps); `0` freezes the spinner. |
 | `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | The braille frames the spinner cycles through, space-separated. The same set feeds fzf's own loading indicator (fzf ≥ 0.76), so the tree and the spinner speak one language. |
-| `TMUX_FZF_GLYPH_<STATE>` | built-in | Replaces a state's glyph (`running`, `stuck`, `done`, `ready`, `ask`, `wait`, `parked`, `dead`) everywhere the indicators render. `running` defaults to the live spinner frame; set it to pin the glyph. |
+| `TMUX_FZF_GLYPH_<STATE>` | built-in | Replaces a state's glyph (`running`, `stuck`, `done`, `ready`, `ask`, `wait`, `parked`, `dead`) everywhere the indicators render. `running` defaults to the live spinner frame; set it to pin the glyph. `native` (`TMUX_FZF_GLYPH_NATIVE`, default ``) is the glyph of a running native process pane. |
 | `TMUX_FZF_DONE_SECS` | `60` | Seconds a finished turn keeps the done glyph (`✓`) before it turns ready (`󰐊`). The finish instant is the sidecar file's mtime, or tmux's `pane_last_output_time` for inferred finishes. |
 | `TMUX_FZF_COLOR_<STATE>` | bold color per state | A state's color: an ANSI/256 code (`33`) or `#RRGGBB`. The `ask` blink variant is derived by swapping bold for dim, so a re-skinned state keeps pulsing. |
 | `TMUX_FZF_STUCK_SECS` | `600` | Seconds the agent's process tree may burn no CPU while its spinner keeps rotating, before the pane reads `⚠` stuck. `0` demotes on the second render; the two samples live in a cache, not a daemon. |

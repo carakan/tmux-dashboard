@@ -112,6 +112,16 @@ dir_shrink='
         if (st == "dead") return dead_c ENVIRON["G_DEAD"] rst
         return ""
     }
+    # Native busy panes — a foreground command that is not an agent and not a
+    # shell (nvim, ssh, ruby …) — carry a static process glyph: there is no
+    # agent loop to animate, and a spinner would read as an agent turn.
+    function native_glyph() {
+        return run_c (ENVIRON["G_NATIVE"] != "" ? ENVIRON["G_NATIVE"] : "") rst
+    }
+    function pane_glyph(id, st) {
+        if (st == "running" && (id in nbset)) return native_glyph()
+        return state_glyph(st)
+    }
     BEGIN {
         ESC = sprintf("%c", 27); rst = ESC "[0m"
         bold = ESC "[1m"; ital = ESC "[3m"; dim = ESC "[2m"
@@ -581,6 +591,7 @@ resolve_styles() {
     G_PARKED="${TMUX_FZF_GLYPH_PARKED:-⏸}"
     G_DEAD="${TMUX_FZF_GLYPH_DEAD:-✝}"
     G_STUCK="${TMUX_FZF_GLYPH_STUCK:-⚠}"
+    G_NATIVE="${TMUX_FZF_GLYPH_NATIVE:-}"
     for name in "RUNNING:1;33" "DONE:1;32" "READY:32" "ASK:1;31" "WAIT:36" "PARKED:2" "DEAD:2;31" "STUCK:1;31"; do
         st="${name%%:*}"; dflt="${name#*:}"
         v="TMUX_FZF_COLOR_$st"; v="${!v}"
@@ -605,7 +616,7 @@ resolve_styles() {
     esac
     RSTB=$'\e[0m'
     export C_RUN C_DONE C_READY C_ASK C_ASK_B C_WAIT C_PARKED C_DEAD C_STUCK RSTB
-    export G_RUN G_DONE G_READY G_ASK G_WAIT G_PARKED G_DEAD G_STUCK
+    export G_RUN G_DONE G_READY G_ASK G_WAIT G_PARKED G_DEAD G_STUCK G_NATIVE
 }
 resolve_styles
 
@@ -1162,7 +1173,7 @@ render_flat() {
     NF >= 8 {
         cmd = $6; if ($10 in aname) cmd = aname[$10]
         st = ($1 in stat) ? stat[$1] : ""
-        g = state_glyph(st)
+        g = pane_glyph($1, st)
         tail = $8
         if (ENVIRON["TMUX_FZF_ROW_DBG"] != "")
             printf "ROW8=[%s]\nROW9=[%s]\nNF=%d\n", $8, $9, NF > "/dev/stderr"
@@ -1255,7 +1266,7 @@ render_tree() {
         if (!(wk in wrank) || r < wrank[wk]) { wrank[wk] = r; wnum[wk] = widx }
         if (!is_cur && (!(wk in wtarr) || r < wtarr[wk])) { wtarr[wk] = r; wtar[wk] = tgt }
         wn[wk] = wnm
-        if (st == "running") cnt[ses, "r"]++
+        if (st == "running") { if (id in nbset) cnt[ses, "nr"]++; else cnt[ses, "r"]++ }
         else if (st == "stuck") cnt[ses, "w"]++
         else if (st == "done") cnt[ses, "k"]++
         else if (st == "ready") cnt[ses, "ready"]++
@@ -1263,7 +1274,7 @@ render_tree() {
         else if (st == "ask") cnt[ses, "a"]++
         else if (st == "wait") cnt[ses, "t"]++
         else if (st == "parked") cnt[ses, "p"]++
-        g = state_glyph(st)
+        g = pane_glyph(id, st)
         # strip the default FMT prefix "cmd · "; index/substr are byte-based
         # in bwk awk, and " · " is 4 bytes in UTF-8 — same byte math everywhere
         tail = det
@@ -1355,6 +1366,7 @@ render_tree() {
             # a wide character and crowds the digit next to it.
             if (cnt[s, "w"]) counts = counts " " stuck_c ENVIRON["G_STUCK"] " " cnt[s, "w"] rst
             if (cnt[s, "r"]) counts = counts " " run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : spin_frame) " " cnt[s, "r"] rst
+            if (cnt[s, "nr"]) counts = counts " " run_c (ENVIRON["G_NATIVE"] != "" ? ENVIRON["G_NATIVE"] : "") " " cnt[s, "nr"] rst
             if (cnt[s, "k"]) counts = counts " " done_c ENVIRON["G_DONE"] " " cnt[s, "k"] rst
             if (cnt[s, "ready"]) counts = counts " " ready_c ENVIRON["G_READY"] " " cnt[s, "ready"] rst
             if (cnt[s, "a"]) counts = counts " " ask_c ENVIRON["G_ASK"] " " cnt[s, "a"] rst
@@ -1418,7 +1430,7 @@ render_picks() {
         if ($10 in aname) cmd = aname[$10]
         r = (id in rank) ? rank[id] : 1000000 + ++fresh
         st = (id in stat) ? stat[id] : ""
-        g = state_glyph(st)
+        g = pane_glyph(id, st)
         tail = det
         p = index(tail, " · ")
         if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + length(" · "))
@@ -1451,15 +1463,26 @@ render_legend() {
                 p = index(S[i], sep)
                 if (p > 0) st[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
             }
+            # native busy panes read as running in the snapshot but are not
+            # agents: the legend names them with their own process glyph
+            nb = split(ENVIRON["nbusy"], NB, " ")
+            for (i = 1; i <= nb; i++) if (NB[i] != "") nbset[NB[i]] = 1
         }
         {
             p = index($0, sep)
-            if (p > 0) { id = substr($0, 1, p - 1); if (id in st) seen[st[id]] = 1 }
+            if (p > 0) {
+                id = substr($0, 1, p - 1)
+                if (id in st) {
+                    if (st[id] == "running" && (id in nbset)) seen["native"] = 1
+                    else seen[st[id]] = 1
+                }
+            }
         }
         END { for (s in seen) printf " %s ", s }')"
     legend=""
     [[ "$states" == *" stuck "* ]] && legend+="$C_STUCK${G_STUCK:-⚠}$RSTB stuck  "
     [[ "$states" == *" running "* ]] && legend+="$C_RUN${G_RUN:-⣽}$RSTB busy  "
+    [[ "$states" == *" native "* ]] && legend+="$C_RUN$G_NATIVE$RSTB native  "
     [[ "$states" == *" done "* ]] && legend+="$C_DONE$G_DONE$RSTB done  "
     [[ "$states" == *" ready "* ]] && legend+="$C_READY$G_READY$RSTB ready  "
     [[ "$states" == *" ask "* ]] && legend+="$C_ASK$G_ASK$RSTB waiting  "
