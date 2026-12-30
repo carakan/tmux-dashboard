@@ -231,6 +231,51 @@ busy_re='⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⠚|⠞|⠖|⠲|⠳|⠓|⣾|⣽
 # would stay pinned.
 ask_re='do you want|Do you want|yes/no|Yes/no|\[y/N\]|\[y/n\]|\(y/n\)|allow this|Allow this|approve this|Approve this|press enter|Press Enter'
 
+# Structural prompt detection (recon's pane_status, src/session.rs:1124):
+# the two vocabulary lists above match phrasing; these match shape, so a
+# permission menu or an activity glyph the lists miss still reads ask or
+# busy. Both scan the -S -5 capture line by line — at most five lines, no
+# forks, bash 3.2 ERE only.
+#
+# busy_struct <capture> — sets _busy_struct to the activity glyph of the
+# first line whose trimmed content starts with ⏺ (U+23FA, claude's activity
+# glyph) or · (U+00B7, the progress middle dot) and contains "…": those
+# lines read as working (recon, src/session.rs:1176). Only the line-initial
+# form counts — · is the detail separator everywhere else, so a mid-line
+# dot never reads busy. The glyph doubles as the busy token for the
+# rotation check: a frozen ⏺ line is demoted to done like a frozen spinner
+# frame, a rotating progress line reads running.
+busy_struct() {
+    local line
+    _busy_struct=""
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        case "$line" in
+            "⏺"*"…") _busy_struct="⏺"; return 0 ;;
+            "·"*"…") _busy_struct="·"; return 0 ;;
+        esac
+    done <<< "$1"
+    return 1
+}
+
+# ask_struct <capture> — 0 when any line is a structural ask: trimmed
+# content starting with ❯ followed by blanks, digits and a period — a
+# permission or plan-approval menu ("❯ 1. Yes", "❯2. No") — or containing
+# "esc to cancel" in any case (recon, src/session.rs:1143,1155). The
+# caller tests the status; nothing is printed.
+ask_struct() {
+    local line
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" ]] && continue
+        [[ "$line" =~ ^❯[[:blank:]]*[0-9]+[.] ]] && return 0
+        [[ "$line" =~ [Ee][Ss][Cc]\ [Tt][Oo]\ [Cc][Aa][Nn][Cc][Ee][Ll] ]] && return 0
+    done <<< "$1"
+    return 1
+}
+
 # cpu_seconds — cumulative CPU seconds of the listed pids, summed: ps prints
 # "mm:ss.cc" or "d-hh:mm:ss" per line and a day prefix folds into seconds
 cpu_seconds() {
@@ -1054,8 +1099,15 @@ compute_snapshot() {
                 fi
                 if [[ -z "$state" ]]; then
                     captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                    busy_tok=""
                     if [[ "$captured" =~ $busy_re ]]; then
                         busy_tok="${BASH_REMATCH[0]}"
+                    elif busy_struct "$captured"; then
+                        # the vocabulary missed: the structural activity
+                        # glyphs (⏺, a line-leading ·, with …) still read busy
+                        busy_tok="$_busy_struct"
+                    fi
+                    if [[ -n "$busy_tok" ]]; then
                         # A spinner that is not moving is a remnant of a turn
                         # that already finished: re-sample once, because a
                         # running TUI rotates its braille frame between
@@ -1094,6 +1146,9 @@ compute_snapshot() {
                             elif [[ "$captured" =~ $busy_re ]]; then
                                 state=running
                                 busy_tok="${BASH_REMATCH[0]}"
+                            elif busy_struct "$captured"; then
+                                state=running
+                                busy_tok="$_busy_struct"
                             else
                                 state=done
                             fi
@@ -1114,7 +1169,7 @@ compute_snapshot() {
                         # rotation check
                         printf '%s\n%s\n' "$tas_now" "$busy_tok" > "$cap_cf.tmp" 2>/dev/null \
                             && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
-                    elif [[ "$captured" =~ $ask_re ]]; then
+                    elif [[ "$captured" =~ $ask_re ]] || ask_struct "$captured"; then
                         state=ask
                     fi
                 fi

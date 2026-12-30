@@ -230,6 +230,58 @@ const ASK_MARKS: [&str; 13] = [
     "allow this", "Allow this", "approve this", "Approve this",
     "press enter", "Press Enter",
 ];
+/// Structural busy detection (recon's pane_status, src/session.rs:1176): a
+/// line whose trimmed content starts with ⏺ (U+23FA, claude's activity
+/// glyph) or · (U+00B7, the progress middle dot) and contains the ellipsis
+/// … reads as working. Only the line-initial form counts — · is the detail
+/// separator everywhere else, so a mid-line dot never reads busy. Returns
+/// the glyph, which doubles as the busy token: mirroring the bash half's
+/// busy_struct, a frozen line is demoted by the rotation check and a
+/// rotating one reads running.
+fn busy_struct(captured: &str) -> &'static str {
+    for line in captured.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(first) = trimmed.chars().next() {
+            if trimmed.contains('\u{2026}') {
+                if first == '\u{23fa}' {
+                    return "⏺";
+                }
+                if first == '\u{00b7}' {
+                    return "·";
+                }
+            }
+        }
+    }
+    ""
+}
+/// Structural ask detection (recon's pane_status, src/session.rs:1143,1155):
+/// a line whose trimmed content starts with ❯ (U+276F) followed by blanks,
+/// digits and a period — a permission or plan-approval menu ("❯ 1. Yes",
+/// "❯2. No") — or one containing "esc to cancel" in any case. Mirrors the
+/// bash half's ask_struct.
+fn ask_struct(captured: &str) -> bool {
+    for line in captured.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('\u{276f}') {
+            let rest = rest.trim_start_matches(|c: char| c == ' ' || c == '\t');
+            if let Some((digits, _)) = rest.split_once('.') {
+                if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+        if trimmed.to_ascii_lowercase().contains("esc to cancel") {
+            return true;
+        }
+    }
+    false
+}
 /// The sidecar hint expires: a hook that stops firing must not pin ask or
 /// running on a pane forever. Same default as the bash half's status_fresh.
 const STATUS_TTL_SECS: u64 = 900;
@@ -1442,6 +1494,11 @@ fn build_snapshot() -> io::Result<Snapshot> {
                         tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
                             .unwrap_or_default();
                     let mut busy_tok = busy_sig(&captured);
+                    if busy_tok.is_empty() {
+                        // the vocabulary missed: the structural activity
+                        // glyphs (⏺, a line-leading ·, with …) still read busy
+                        busy_tok = busy_struct(&captured);
+                    }
                     if !busy_tok.is_empty() {
                         // A spinner that is not moving is a remnant of a turn
                         // that already finished: re-sample once, because a
@@ -1481,7 +1538,10 @@ fn build_snapshot() -> io::Result<Snapshot> {
                             captured =
                                 tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
                                     .unwrap_or_default();
-                            let second = busy_sig(&captured);
+                            let mut second = busy_sig(&captured);
+                            if second.is_empty() {
+                                second = busy_struct(&captured);
+                            }
                             if captured == first {
                                 state = "done".into();
                             } else if !second.is_empty() {
@@ -1520,7 +1580,9 @@ fn build_snapshot() -> io::Result<Snapshot> {
                             let _ = std::fs::create_dir_all(parent);
                         }
                         let _ = std::fs::write(&cap_cf, format!("{}\n{}\n", tas_now, busy_tok));
-                    } else if ASK_MARKS.iter().any(|m| captured.contains(m)) {
+                    } else if ASK_MARKS.iter().any(|m| captured.contains(m))
+                        || ask_struct(&captured)
+                    {
                         state = "ask".into();
                     }
                 }
@@ -3636,6 +3698,27 @@ mod tests {
                 "spinner frame {ch} missing from BUSY_MARKS"
             );
         }
+    }
+
+    #[test]
+    fn structural_prompt_forms_are_detected() {
+        // busy: a line-initial ⏺ or · carrying … reads working; the glyph
+        // alone or a mid-line · (the detail separator) does not
+        assert_eq!(busy_struct("⏺ Working…"), "⏺");
+        assert_eq!(busy_struct("  · Thinking…\nmore output"), "·");
+        assert_eq!(busy_struct("a · b\ntext without a glyph…"), "");
+        assert_eq!(busy_struct("⏺ Working\n· idle"), "");
+        // ask: ❯ + blanks + digits + period, in any spacing, and
+        // "esc to cancel" in any case
+        assert!(ask_struct("Select an action:\n❯ 1. Yes\n  2. No"));
+        assert!(ask_struct("❯2. No"));
+        assert!(ask_struct("\t❯  12. Approve plan"));
+        assert!(ask_struct("Proceed? [ESC TO CANCEL]"));
+        assert!(ask_struct("esc to cancel"));
+        assert!(!ask_struct("hello world"));
+        assert!(!ask_struct("1. Buy milk\n2. Eggs"));
+        assert!(!ask_struct("❯ 1"));
+        assert!(!ask_struct("❯ Version 1.0"));
     }
 
     #[test]
