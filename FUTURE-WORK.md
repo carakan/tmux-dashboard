@@ -689,3 +689,229 @@ sorting (`src/view_ui.rs:310,723`) are view chrome that travels with entry
 jq required) is a testing approach, not a feature: this repo's
 fixture-driven `test/cases/*.t.sh` cases pin the render contracts without a
 running agent.
+
+## From hung-phan/pmtui — candidate features (evaluated, undecided)
+
+A shallow clone of `https://github.com/hung-phan/pmtui` (beta, 8 stars): a Rust supervisor and
+dashboard for persistent AI coding sessions — it keeps one `claude` or `codex` agent per project
+directory at work on a goal a person writes, and asks the person only when a decision needs one.
+Two programs: `pmtui`, a ratatui dashboard, and `pmd`, an optional driver daemon that nudges
+Autopilot sessions on a cadence (`src/bin/pmd.rs:1-8`). Sessions live on a private tmux socket with
+their own registry (`~/.config/pmd/registry.json`) and per-session state files — `state.json` is the
+driver's report, `needs-you.json` the worker's open decisions, `brief.md` and `directive.md` the goal
+and the decider's standing rule, `checkpoint.json` bounded continuity (`docs/DESIGN.md` §1;
+`src/job.rs:82`). The architecture differs from this repo everywhere — a compiled supervisor plus
+dashboard plus optional daemon over durable state files versus bash plus an optional Rust board and
+fzf pickers deriving state from sidecars, transcripts and capture, inside the user's own tmux
+server — but the feature overlap is large. What it overlaps this repo already carries — do not
+rebuild: the agent list and its states (`scripts/.pane-render`), the v2 sidecar contract and the
+transcript adapter (`scripts/.pane-render:293-304,968-988`), the capture heuristic with its busy and
+ask vocabularies (`scripts/.pane-render:226,232`), CPU-judged stuck
+(`scripts/.pane-render:1106-1112`), git branch and dirtiness badges
+(`scripts/.pane-render:1168-1180`), the sidebar (`scripts/agent-hub.sh:198`), the popup preview
+(`scripts/.preview-full:54`), the status segment with per-state counts (`scripts/.status`),
+spawn/send/wait/focus/close/graph (`scripts/agent-hub.sh:137,112,120,160,166,181`), the orchestrator
+role and recorded lineage (`scripts/agent-hub.sh:325,152,181`), snapshot/restore
+(`scripts/agent-hub.sh:360,373`), revive with `claude --continue` (`main.tmux:67`,
+`scripts/revive.sh:77`), MRU ordering (`scripts/mru.sh`), per-agent task lists
+(`scripts/agent-tasks.sh`), the background task registry (`scripts/tasks.sh`), saved prompts with
+send history (`scripts/prompts.sh`), scrollback search (`scripts/search.sh`), and the attention-first
+ordering (the paneboard UI pass, implemented). What follows is what pmtui has and this repo does
+not, ordered by value per cost. All nine are proposals, not decisions.
+
+1. **Autopilot: a goal, an autonomy dial, and a cadence-driven nudge loop.** pmtui's core: each
+   session carries a mode, Standard or Autopilot, and on Autopilot the running `pmd` nudges the
+   idle session toward its goal on a cadence the person sets, 60s to 24h
+   (`src/job_engine/nudge.rs:24-25`, default 300s at `:51`), following one operating loop — apply
+   control changes, ensure the terminal, read the worker's report, route its decisions, observe its
+   state, nudge when due and the terminal is safe (SPEC §5 "The Operating Loop"). One driver per
+   project is a flock lease with nothing stale to reconcile (`src/lease.rs:1-8`); a human is proven
+   present by tmux clients plus a short-lived attach-intent marker, because terminal liveness alone
+   never means a human (`src/chat_lock.rs:1-14`); a no-progress circuit breaker asks whether the
+   last N nudges changed anything (`src/job_engine/progress.rs:1-2`, stale-plan streak at
+   `src/job_engine/nudge.rs:294`); and `reference-coordinator.sh:1-12` proves the loop itself can
+   be a bash script — boot from state, do exactly one unit of work, write atomically, exit — no
+   LLM and no Rust required. This repo has no goal, no cadence and no driver anywhere: a grep for
+   goal, brief, directive, autopilot, nudge and cadence across `scripts/` and `main.tmux` hits only
+   comments; the orchestrator role (`scripts/agent-hub.sh:325`) marks a lead, it drives nothing, and
+   the parked/wait sidecars mute, they do not nudge. Where it lands: a `scripts/autopilot.sh`
+   watcher loop launched the way the sidebar loop is (`scripts/agent-hub.sh:219`), reading a
+   per-session goal file from the cache directory (options as data), checking `cmd_state`
+   (`scripts/agent-hub.sh:62`) and human attachment before it types, and sending a nudge built from
+   the goal and the pane's published detail to idle sessions whose cadence is due; a
+   `TMUX_FZF_AUTOPILOT` knob, off by default. Cost: large. Recommendation: later — this is pmtui's
+   centre of gravity and entries 2–3, 7–8 hang off it. **Open** — not implemented.
+
+2. **Structured decisions: stops with options, a risk class, and answer routing.** A worker raises
+   a stop — one persisted decision point carrying the question, the options, the kind, the risk
+   class and the evidence (`src/pmstate/mod.rs:1-6`); a pure policy layer decides escalation versus
+   auto-flow from the risk class and the always-hard kinds (`src/policy.rs:11,22,37`); the
+   dashboard's answer surface shows the whole question and each option uncropped, the person
+   selects or types, and the answers of one decision set are held until the set closes, then sent
+   together (SPEC §5, §7); the decisions that stay with a person are enumerated — publish, merge,
+   deploy, credentials, destructive, security, completion (SPEC §7). This repo has the ask state
+   and its question text rides the published v2 detail (`scripts/.pane-render:298,968-988`), but
+   answering is raw text through `cmd_send` (`scripts/agent-hub.sh:112`) — no options, no risk
+   class, no suppression of an already-answered question, no decision history; wainmann entry 3
+   (answer without attaching) is the composer half of this. Where it lands: extend the v2 sidecar
+   contract to carry a structured ask — question and options as US-delimited fields, the contract
+   already carries detail — plus an `agent-hub.sh answer` that types the chosen option, and a
+   per-session decision cache that keeps an answered question from being re-raised. Cost: medium.
+   Recommendation: later. **Open** — not implemented.
+
+3. **The decider: a read-only, goal-aware consult that answers routine decisions.** pmtui's
+   Autopilot answers routine decisions itself: a read-only decider consults the goal and the
+   project, selects only from the options the product gives, and every answer is validated
+   independently — a malformed, refused or interrupted answer escalates that one decision and no
+   sibling (`src/advise/consult.rs:36,136,161` — clamp_goal, Grant, is_consultable;
+   `skills/pmtui-decider/SKILL.md`; SPEC §7). The three layers — the fixed boundary, the goal-aware
+   answer, the engine's own permission — never pass one through another, and the person's directive
+   can only make the decider stricter (`docs/GUIDE.md` "Set the directive"). This repo has nothing:
+   every ask reaches a human, and there is no autonomy layer to consult. Where it lands: a
+   `scripts/decider.sh` read-only `claude -p`/`codex exec` consult over a routine ask, gated on
+   entry 2's structured decisions and entry 1's goal, its verdict delivered through
+   `agent-hub.sh send` or escalated into the ask state. Cost: medium. Recommendation: later — gated
+   on entries 1–2. **Open** — not implemented.
+
+4. **Child jobs: headless one-shot runs with a request/receipt protocol and result harvest.** A
+   worker asks for a child job with one command that publishes a request into its own session
+   state, waits a bounded time, and reads the result — the result comes from the run's event
+   stream, never from a file on disk and never from an idle guess (`src/stream_json.rs:1-8`; SPEC
+   §3 "Child Jobs"). Requests and receipts live under `spawn-requests/` with a 7-day retention
+   (`src/spawn/mod.rs:30,53`); one global bound of 16 live children queues over the bound instead
+   of refusing (`src/spawn/mod.rs:37,40`); a broker — the open dashboard or a headless
+   `pmtui broker` — claims and launches them, and a receipt this build cannot read is held, never
+   treated as absent (INTERFACES §1); the coordinator skill keeps a queue of children across wakes
+   (`skills/pmtui-coordinator/SKILL.md`, `skills/pmtui-spawn/SKILL.md`), and the spawn and cancel
+   verbs carry per-form exit-code tables an agent branches on (INTERFACES §1). This repo:
+   `agent-hub.sh spawn` (`scripts/agent-hub.sh:137`) launches an interactive agent in a new window —
+   no headless form, no request or receipt files, no result harvest, no bound, no queue. Where it
+   lands: a `scripts/jobs.sh` — agents publish request files into the cache directory (options as
+   data), a claim loop launched like the sidebar loop runs `claude -p`/`codex exec` in a dedicated
+   window, parses the final result event, and writes the receipt; `agent-hub.sh spawn --job` prints
+   the pane id and `--status`/`--cancel` list and stop; the bound counts live children, never rows.
+   Cost: large. Recommendation: later. **Open** — not implemented.
+
+5. **Job worktree isolation and the land protocol.** In a git repository each job works in its own
+   worktree on branch `pm/<id>-<hash>` cut from the checkout's HEAD at launch, is told to commit
+   there, and then lands its own commit on the branch the project checkout was on at launch — never
+   pushing and never discarding anyone's work (`src/worktree.rs:99,107`; SPEC "Job Isolation and
+   Integration"); the person's `a` cherry-picks one listed child's commit with confirmation,
+   refusing a dirty checkout or an already-present commit, and aborting on a conflict
+   (`src/worktree.rs:221`); a dirty worktree keeps its row and its branch whatever the outcome
+   (`src/worktree.rs:181`). The spawn-into-a-worktree half is a working instance of wainmann entry
+   5 (worktree spawn, open) — cite that entry; the land-and-cherry-pick protocol on top of it is
+   the part new here. Where it lands: beside entry 4's jobs (one worktree per job) and, for
+   interactive spawns, wainmann entry 5's `spawn --worktree`; the apply step is a confirmed
+   cherry-pick offered from the job row. Cost: medium. Recommendation: later — gated on entry 4 for
+   jobs; wainmann entry 5 stands alone. **Open** — not implemented.
+
+6. **The agent-to-agent message protocol: envelope, per-peer bound, reachability tri-state.**
+   Agents message each other through one command whose delivery wears an envelope naming the sender
+   and the command that replies; a peer carries no authority, a reply is just another message, and
+   the sender is bounded at six messages per peer per ten minutes — the bound lives in the sender's
+   own state and never rides in the envelope (`src/message.rs:15,17,90`; `docs/DESIGN.md` §3;
+   INTERFACES §2). `message --list` reports what each session is doing AND whether its pane can
+   take a message now, with `working` a tri-state where null means not known, never idle
+   (INTERFACES §2); delivery goes through the same pane gate a human's `s` uses. This repo:
+   `agent-hub.sh send` (`scripts/agent-hub.sh:112`) types raw text — no envelope, no bound (two
+   agents can exchange politeness forever), no reachability hint; `agent-hub.sh list`
+   (`scripts/agent-hub.sh:39`) shows the state but not whether a human is attached or a dialog is
+   up. paneboard entry 18 (broadcast to marked sessions) is the multi-target gap, not this protocol.
+   Where it lands: an optional sender envelope in `cmd_send` — the caller's pane is already known
+   (`#{pane_id}`, and `@tmfzf-parent` records the lineage at `scripts/agent-hub.sh:152`) — plus a
+   per-sender bound file in the cache; a reachability hint on `list` from the same snapshot the tree
+   reads. Cost: small-to-medium. Recommendation: later. **Open** — not implemented.
+
+7. **The scheduler: daily HH:MM tasks per folder.** A scheduled task is a folder, a local time of
+   day, a task text and an on/off switch — it needs no session and firing one makes no session
+   (`src/scheduler.rs:21,66`; SPEC "Scheduler view"); `pmd` watches the time and publishes a request
+   for a child job at most once per scheduled day, skipping a day it sees more than an hour late
+   (`src/schedule.rs:16,39` — GRACE_S 3600), and a broker — the dashboard or a headless
+   `pmtui broker` — runs the job whenever it next claims, so neither process alone is enough
+   (`docs/GUIDE.md` "The Scheduler view"). This repo: `tasks.sh` (`scripts/tasks.sh:1-10`) is an
+   immediate background-task registry — nothing fires on a clock anywhere. Where it lands: a task
+   file (folder, HH:MM, task, on/off) in the cache directory plus a due check inside an existing
+   loop — the sidebar watcher or a dedicated one — that calls `agent-hub.sh spawn` when due, with a
+   per-day publication marker and the same one-hour grace. Cost: medium. Recommendation: later — a
+   scheduled task fires a job, so it rides entry 4. **Open** — not implemented.
+
+8. **The decision and turn audit.** `v` opens a per-session audit — a Decisions tab (each decision,
+   the decider, the outcome, the reason, the duration) and a Turns tab (each nudge, the report that
+   answered it, the elapsed time, what the supervisor did, and each held-back wake with its
+   reasons); the audit records inputs and outcomes, never the model's hidden reasoning
+   (SPEC §8; `src/job.rs:419,446,485` — record_event, record_decision, record_decider_run); every
+   status line also lands in a rotated `pmtui.log` beside the registry (SPEC "Status Log"). This
+   repo: `prompts.sh` keeps a send history — every send appended, capped, re-sendable (wainmann
+   entry 2, implemented) — but nothing records asks, answers, or who decided what, and an ask's
+   detail is gone once the question scrolls out of the pane. Where it lands: an append-only
+   per-session log in the cache directory written by the answer path (entry 2) and the decider
+   (entry 3), surfaced by an `agent-hub.sh audit` subcommand; the rotated status log folds into the
+   same file. Cost: medium. Recommendation: later — gated on entries 2–3. **Open** — not implemented.
+
+9. **Agent-facing skills: published protocol text, installed per project.** Five skill texts ship
+   with pmtui and install per project or per user with `npx skills add` — `pmtui-worker` (the
+   wake-loop protocol: read the nudge, handle pending context, reload the checkpoint, reconcile
+   slow work, report by overwriting the decision marker — `skills/pmtui-worker/SKILL.md:1-40`),
+   `pmtui-spawn`, `pmtui-message`, `pmtui-coordinator` and `pmtui-decider` — and the agent picks one
+   from the shape of its work, never the person (README "Skills"); pmtui writes no skill files, it
+   embeds them for its tests and the consult (`src/skills.rs:11`), and a session without the worker
+   skill still runs on a shorter nudge protocol (`pmd doctor` warns about a missing one). This
+   repo's agent-side contract is prose — a README one-liner (`README.md:619-624`) and "Agents that
+   know each other" (`README.md:513-521`) — not installable files; an agent learns the hub verbs
+   when its user pastes them in. Where it lands: a `skills/` directory in the plugin — one SKILL.md
+   per protocol: the hub verbs, the lineage and orchestrator conventions, and later jobs and
+   messaging — plus README install instructions; the contract already exists, the skill is its
+   distribution form. Cost: small. Recommendation: later — the base verbs work from the one-liner
+   today; the skill pays when entries 4 and 6 give agents more protocol to carry. **Open** — not
+   implemented.
+
+Skipped outright, with reasons: remote sessions on another host (`src/remote/mod.rs:1-8`, GUIDE
+"Sessions on another machine" — a whole remote fleet with delegated lifecycle verbs, ssh
+ControlMaster multiplexing measured at 1.86s cold versus 0.10s warm, four "silence is not death"
+guards, and `RowKey = (host, id)` addressing) are a working instance of samleeney entry 11 at far
+greater depth than that entry's status-sync scope — reference material for it, not a new feature;
+the fork (`f`, `src/bin/pmtui/fork_core.rs`, SPEC "To Fork a Session" — the source must be
+human-free and stably idle, the conversation identity proven, the child staged) is a working
+instance of wainmann entry 4, its source checks and staging the reference details for that entry;
+the answer-without-attaching composer and its send gate — the pre-send pane re-read proving the
+composer accepts (claude's box found structurally, the dim hint told from a draft by style, the
+survey refused), codex's second Enter with a read-back proof keyed `SUBMIT_UNPROVEN`
+(`src/tmux/mod.rs:45`), bounded retries, and the `input.lock` held across recheck, paste and Enter
+(DESIGN §2) — are a working instance of fleet entry 2 (state-gated send with target revalidation)
+and wainmann entry 3, the gate the reference implementation for both; the turn-end signal — claude's
+`Stop`, `StopFailure` and version-gated `Interrupt` counted as turn ends, one byte each, and codex
+reporting its own thread-id through its `notify` hook (`src/state/codex_identity.rs:1-5`) — is a
+working instance of samleeney entry 8 (hook-pushed state) and the open claude/codex adapters of
+paneboard entry 13 and zazencodes entry 1, and DESIGN §6's measured "do not read `#{pane_title}`
+for busy" is evidence bearing on fleet entry 1; the notification transports — program transports
+that latch off on a failed delivery, OSC 777 written only when stderr is a terminal, edge-triggered
+and seeded silently, excluding stuck and paused rows (`src/escalation/transport.rs:1-7`,
+`src/bin/pmtui/app/needy_notify.rs:8,19,27`) — are the working instance of wainmann entry 6 (notify
+on ask and stuck), with paneboard entry 19 (phone push) still the open gap; `pmd doctor`
+(PASS/WARN/FAIL/SKIP with `--json`, `src/doctor/mod.rs:25`) was already evaluated and skipped in
+the fleet section — the wiring is self-healing here, and the tmux-version check only matters if
+this repo ships the hooks or skills that need tmux 3.0; the registry's id-versus-label separation
+with rename (an empty name restores the id) is the reference for zazencodes entry 5 (agent naming);
+the create form's directory completion (ghost tail plus candidate list, DESIGN §7) has no fzf
+counterpart worth building — the picker's completion is native; the quick switcher (`/`) is the pane
+picker, and the M-k/M-j agent cycle is already bound (`main.tmux:76-77`); the five-lane Tasks board
+is presentation chrome over the same state the board already orders attention-first (the paneboard
+UI pass, implemented); the Settings view and `pmtui.json` are a second mechanism fighting the
+`TMUX_FZF_*` environment knobs this repo documents — the recon config entry's reasoning applies
+verbatim; mouse and keybar chips are fzf-native and fleet entry 7 respectively; the theme system
+(`src/theme.rs` roles, the measured 4.5:1 selection background, `src/attention.rs:1-8`) is covered
+by the `TMUX_FZF_COLOR_*`/`TMUX_FZF_GLYPH_*` table — the fleet section's theme reasoning applies
+verbatim; the update machinery — install.sh as the version authority, the self-exec on binary
+replacement between sweeps (`src/selfexec.rs:1-6`), the daily background check — is a binary-install
+story this TPM plugin does not have; pause and resume (pause ends the agent, resume must start it
+again, DESIGN §4) are covered by the parked/wait sidecars for "muted on purpose" and by kill plus
+revive (`main.tmux:67`, `scripts/revive.sh:77`) for "stopped and restored"; the no-progress signals
+(repeated plans, empty budgets, no-op wakes — `src/job_engine/progress.rs:1-2`,
+`src/job_engine/nudge.rs:294`) are autopilot-conditional, and on the terminal side the CPU-judged
+stuck check (`scripts/.pane-render:1106-1112`) is strictly sharper than a wall-clock inactivity
+window; the headless broker is an architectural detail of entries 4 and 7, not a feature; the
+rotated status log folds into entry 8; and the attach ergonomics — `window-size latest` before
+attach, `PR_SET_PDEATHSIG` on the foreground attach, orphan-client detection via `#{client_pid}`
+spawner liveness — fix a terminal-handoff race this repo does not have, its attach being native
+tmux.
