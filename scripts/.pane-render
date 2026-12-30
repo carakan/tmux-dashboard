@@ -170,6 +170,10 @@ awk_prelude='
             gbr[substr(GB[ig], 1, p - 1)] = substr(GB[ig], p + 1, q - 1)
             gdir[substr(GB[ig], 1, p - 1)] = substr(GB[ig], p + q + 1) + 0
         }
+        # native-busy panes carry the running state but are not agents: the
+        # subprocess listing stays agent-only
+        nnnb = split(ENVIRON["nbusy"], NBK, " ")
+        for (inb = 1; inb <= nnnb; inb++) if (NBK[inb] != "") nbset[NBK[inb]] = 1
         if (mru_file != "") {
             # The log is append-only, newest last: read it in, then walk it
             # backwards so the newest occurrence of a pane id is its rank.
@@ -1281,7 +1285,7 @@ render_tree() {
         # one: the agent is the pane headline already, its workers are the
         # interesting part. Without a detected agent pid, fall back to the
         # root process of the pane.
-        kid[id] = (st != "" && st != "dead") ? (($10 in apid) ? apid[$10] : $10) : ""
+        kid[id] = (st != "" && st != "dead" && !(id in nbset)) ? (($10 in apid) ? apid[$10] : $10) : ""
         if (is_cur) {
             # the current pane is never a pick target, but its window still
             # shows it read-only: the window line carries the pane and its
