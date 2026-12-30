@@ -76,7 +76,10 @@ fi
 
 # 3. a frame that does not move between captures is still a frozen remnant:
 #    it must NOT read running. With a fresh last-output time it is done; with
-#    an old one it ages out to ready.
+#    an old one it ages out to ready. The persistent capture sample from the
+#    loop above holds a different frame — which would prove rotation between
+#    two refreshes — so drop it first: this phase starts with no history.
+rm -rf "$XDG_CACHE_HOME/tmux-fzf/cap"
 export STUB_FRAMES="⣠ ⣠ ⣠ ⣠"
 echo 0 > "$SANDBOX/.spinc"
 st=$(STUB_LAST_OUT_5=$(date +%s) state_of %5)

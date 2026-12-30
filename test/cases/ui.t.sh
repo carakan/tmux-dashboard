@@ -75,7 +75,9 @@ branch=$(git -C "$repo" rev-parse --abbrev-ref HEAD)
 brk_esc=$(printf '\033[2m')
 dirty_esc=$(printf '\033[33m')
 export STUB_GIT_PATH="$repo"
-rm -rf "$TMUX_FZF_PANE_CACHE"; mkdir -p "$TMUX_FZF_PANE_CACHE"
+# the badge cache is persistent (the user cache dir): clear it with the
+# per-picker cache so each phase queries git fresh
+rm -rf "$TMUX_FZF_PANE_CACHE" "$XDG_CACHE_HOME/tmux-fzf/git"; mkdir -p "$TMUX_FZF_PANE_CACHE"
 out=$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
 assert_contains "branch badge on the repo pane" "$brk_esc⎇$branch" "$out"
 assert_contains "dirty marker on the modified pane" "$dirty_esc±" "$out"
@@ -84,7 +86,7 @@ printf '%s\n' "$out" | grep 'htop' | grep -q '⎇' \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   non-repo panes carry no badge"; }
 # a clean work tree keeps the branch and drops the dirty marker
 git -C "$repo" commit -qam two
-rm -rf "$TMUX_FZF_PANE_CACHE"; mkdir -p "$TMUX_FZF_PANE_CACHE"
+rm -rf "$TMUX_FZF_PANE_CACHE" "$XDG_CACHE_HOME/tmux-fzf/git"; mkdir -p "$TMUX_FZF_PANE_CACHE"
 out=$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
 assert_contains "a clean tree still shows the branch" "$brk_esc⎇$branch" "$out"
 printf '%s\n' "$out" | grep -q '±' \

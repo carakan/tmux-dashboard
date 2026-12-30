@@ -208,6 +208,20 @@ const BUSY_MARKS: [&str; 41] = [
     "\u{28bf}", "\u{287f}", "\u{28cf}", "\u{28e7}", "\u{28e6}", "\u{28e4}",
     "\u{2846}", "\u{28b0}", "\u{28c4}", "\u{28e0}",
 ];
+/// The leftmost busy mark in a capture — the spinner token. Only the token
+/// (the rotating frame) is compared across refreshes, so unrelated output
+/// changing in the pane's last lines does not read as spinner rotation.
+fn busy_sig(captured: &str) -> &'static str {
+    let mut best: Option<(usize, &'static str)> = None;
+    for &m in BUSY_MARKS.iter() {
+        if let Some(p) = captured.find(m) {
+            if best.map_or(true, |(bp, _)| p < bp) {
+                best = Some((p, m));
+            }
+        }
+    }
+    best.map(|(_, m)| m).unwrap_or("")
+}
 /// The questions agents print while waiting for an answer. The question
 /// scrolls out of the pane once it is answered, so this self-refreshes
 /// where a sidecar file would stay pinned.
@@ -424,23 +438,52 @@ fn todo_progress(line: &str) -> (Option<String>, usize, usize) {
 /// call's name and intent, and the last assistant text. None when the
 /// transcript holds no assistant message: an adapter that cannot read a
 /// signal does not fire.
-fn omp_derive(text: &str) -> Option<(String, String)> {
-    let mut last_stop = String::new();
-    let mut last_text = String::new();
-    let mut saw_asst = false;
-    let mut user_after = false;
-    let mut ask_id = String::new();
-    let mut ask_i = String::new();
-    let mut asked = false;
-    let mut answered = false;
-    let mut doing = String::new();
-    let mut tdone = 0usize;
-    let mut ttotal = 0usize;
-    let mut last_name = String::new();
-    let mut last_intent = String::new();
-    for line in text.lines() {
+/// The omp derive state machine: every field the transcript line loop
+/// mutates, kept serialisable so the incremental memo can resume a parse at
+/// the byte offset an append left off at. Every mutation is an assignment or
+/// an idempotent set — re-feeding a line changes nothing — so a torn tail
+/// re-parses clean once the writer completes it.
+#[derive(Clone)]
+struct DeriveState {
+    last_stop: String,
+    last_text: String,
+    saw_asst: bool,
+    user_after: bool,
+    ask_id: String,
+    ask_i: String,
+    asked: bool,
+    answered: bool,
+    doing: String,
+    tdone: usize,
+    ttotal: usize,
+    last_name: String,
+    last_intent: String,
+}
+
+impl DeriveState {
+    fn new() -> Self {
+        DeriveState {
+            last_stop: String::new(),
+            last_text: String::new(),
+            saw_asst: false,
+            user_after: false,
+            ask_id: String::new(),
+            ask_i: String::new(),
+            asked: false,
+            answered: false,
+            doing: String::new(),
+            tdone: 0,
+            ttotal: 0,
+            last_name: String::new(),
+            last_intent: String::new(),
+        }
+    }
+
+    /// One transcript line through the state machine — the loop body of the
+    /// full parse, unchanged.
+    fn feed_line(&mut self, line: &str) {
         if !line.contains("\"type\":\"message\"") {
-            continue;
+            return;
         }
         if line.contains("\"role\":\"assistant\"") {
             // the awk pattern is [A-Za-z]+: the value is camelCase
@@ -453,7 +496,7 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
                     end += 1;
                 }
                 if end > start {
-                    last_stop = line[start..end].to_string();
+                    self.last_stop = line[start..end].to_string();
                 }
             }
             // the last assistant text part: a finished turn ends with its
@@ -461,20 +504,20 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
             if let Some(rest) = awk_after_last(line, "\"type\":\"text\"") {
                 if let Some(t) = awk_str_field(rest, 0, "text") {
                     if !t.is_empty() {
-                        last_text = t;
+                        self.last_text = t;
                     }
                 }
             }
-            saw_asst = true;
+            self.saw_asst = true;
             // an assistant message answers the user message that opened the
             // turn before it: the turn is closed, so a transcript that ends
             // on an assistant stop reads done, not working
-            user_after = false;
+            self.user_after = false;
         }
         // a user message after the last assistant message opens a new turn:
         // the agent owes a response, so the pane reads working
-        if line.contains("\"role\":\"user\"") && saw_asst {
-            user_after = true;
+        if line.contains("\"role\":\"user\"") && self.saw_asst {
+            self.user_after = true;
         }
         // the last tool call: its id, name and intent, read from after the
         // final marker so a message carrying several parts reports the part
@@ -483,21 +526,21 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
             let tc_id = awk_str_field(rest, 0, "id").unwrap_or_default();
             let tc_name = awk_str_field(rest, 0, "name").unwrap_or_default();
             let tc_intent = awk_str_field(rest, 0, "intent").unwrap_or_default();
-            last_name = tc_name.clone();
-            last_intent = tc_intent.clone();
+            self.last_name = tc_name.clone();
+            self.last_intent = tc_intent.clone();
             // an ask tool call is the question the agent puts to you: it
             // stays pending until a tool result carries its id back
             if tc_name == "ask" {
-                ask_id = tc_id;
-                ask_i = tc_intent;
-                asked = true;
-                answered = false;
+                self.ask_id = tc_id;
+                self.ask_i = tc_intent;
+                self.asked = true;
+                self.answered = false;
             }
         }
         if line.contains("\"role\":\"toolResult\"") {
             if let Some(rid) = awk_str_field(line, 0, "toolCallId") {
-                if rid == ask_id {
-                    answered = true;
+                if rid == self.ask_id {
+                    self.answered = true;
                 }
             }
             // the newest todo result carries the current list: its first
@@ -506,62 +549,147 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
             // bar counts (done vs total)
             if line.contains("\"toolName\":\"todo\"") {
                 let (task, dn, tot) = todo_progress(line);
-                doing = task.unwrap_or_default();
-                tdone = dn;
-                ttotal = tot;
+                self.doing = task.unwrap_or_default();
+                self.tdone = dn;
+                self.ttotal = tot;
             }
         }
     }
-    if !saw_asst {
-        return None;
-    }
-    let (state, mut d) = if asked && !answered {
-        ("ask", ask_i)
-    } else if last_stop == "toolUse" || user_after {
-        let d = if !doing.is_empty() {
-            doing
-        } else {
-            let mut s = last_name;
-            if !last_intent.is_empty() {
-                if !s.is_empty() {
-                    s.push_str(" · ");
+
+    /// The END block: the final state/detail pair, or None when the
+    /// transcript holds no assistant message: an adapter that cannot read a
+    /// signal does not fire.
+    fn finalize(&self) -> Option<(String, String)> {
+        if !self.saw_asst {
+            return None;
+        }
+        let (state, mut d) = if self.asked && !self.answered {
+            ("ask", self.ask_i.clone())
+        } else if self.last_stop == "toolUse" || self.user_after {
+            let d = if !self.doing.is_empty() {
+                self.doing.clone()
+            } else {
+                let mut s = self.last_name.clone();
+                if !self.last_intent.is_empty() {
+                    if !s.is_empty() {
+                        s.push_str(" · ");
+                    }
+                    s.push_str(&self.last_intent);
                 }
-                s.push_str(&last_intent);
-            }
-            s
-        };
-        ("working", d)
-    } else {
-        let d = if last_text.is_empty() {
-            "turn ended".to_string()
+                s
+            };
+            ("working", d)
         } else {
-            last_text
+            let d = if self.last_text.is_empty() {
+                "turn ended".to_string()
+            } else {
+                self.last_text.clone()
+            };
+            ("done", d)
         };
-        ("done", d)
-    };
-    // trim and clip like the awk END block
-    d = d.trim_matches(|c| c == ' ' || c == '\t').to_string();
-    // a working pane whose transcript carries a todo list states its plan
-    // progress: the bar and the done/total counts ride in front of the
-    // current task, inside the detail, so a v1/v2 reader that splits at the
-    // first separator keeps working. No list, or no task text to hang it on:
-    // no bar.
-    if state == "working" && ttotal > 0 && !d.is_empty() {
-        let filled = ((tdone as f64 * 4.0 / ttotal as f64) + 0.5) as usize;
-        let mut bar = String::new();
-        for bi in 0..4usize {
-            bar.push_str(if bi < filled { "\u{25b0}" } else { "\u{25b1}" });
+        // trim and clip like the awk END block
+        d = d.trim_matches(|c| c == ' ' || c == '\t').to_string();
+        // a working pane whose transcript carries a todo list states its plan
+        // progress: the bar and the done/total counts ride in front of the
+        // current task, inside the detail, so a v1/v2 reader that splits at
+        // the first separator keeps working. No list, or no task text to hang
+        // it on: no bar.
+        if state == "working" && self.ttotal > 0 && !d.is_empty() {
+            let filled = ((self.tdone as f64 * 4.0 / self.ttotal as f64) + 0.5) as usize;
+            let mut bar = String::new();
+            for bi in 0..4usize {
+                bar.push_str(if bi < filled { "\u{25b0}" } else { "\u{25b1}" });
+            }
+            d = format!("{bar} {}/{} {}", self.tdone, self.ttotal, d);
         }
-        d = format!("{bar} {tdone}/{ttotal} {d}");
-    }
-    if d.len() > 200 {
-        let mut end = 200;
-        while end > 0 && !d.is_char_boundary(end) {
-            end -= 1;
+        if d.len() > 200 {
+            let mut end = 200;
+            while end > 0 && !d.is_char_boundary(end) {
+                end -= 1;
+            }
+            d = d[..end].to_string();
         }
-        d = d[..end].to_string();
+        Some((state.to_string(), d))
     }
-    Some((state.to_string(), d))
+
+    /// The memo line: every field, unit-separated. JSON string values cannot
+    /// carry a raw unit separator or newline (control characters are escaped
+    /// in JSON), so the split is unambiguous; a memo that splits wrong simply
+    /// fails to parse and reparses in full.
+    fn to_memo(&self) -> String {
+        [
+            self.last_stop.as_str(),
+            self.last_text.as_str(),
+            if self.saw_asst { "1" } else { "0" },
+            if self.user_after { "1" } else { "0" },
+            self.ask_id.as_str(),
+            self.ask_i.as_str(),
+            if self.asked { "1" } else { "0" },
+            if self.answered { "1" } else { "0" },
+            self.doing.as_str(),
+            &self.tdone.to_string(),
+            &self.ttotal.to_string(),
+            self.last_name.as_str(),
+            self.last_intent.as_str(),
+        ]
+        .join(SEPU.to_string().as_str())
+    }
+
+    fn from_memo(s: &str) -> Option<Self> {
+        let f: Vec<&str> = s.split(SEPU).collect();
+        if f.len() != 13 {
+            return None;
+        }
+        let flag = |v: &str| v == "1";
+        Some(DeriveState {
+            last_stop: f[0].to_string(),
+            last_text: f[1].to_string(),
+            saw_asst: flag(f[2]),
+            user_after: flag(f[3]),
+            ask_id: f[4].to_string(),
+            ask_i: f[5].to_string(),
+            asked: flag(f[6]),
+            answered: flag(f[7]),
+            doing: f[8].to_string(),
+            tdone: f[9].parse().unwrap_or(0),
+            ttotal: f[10].parse().unwrap_or(0),
+            last_name: f[11].to_string(),
+            last_intent: f[12].to_string(),
+        })
+    }
+}
+
+/// Feed every newline-terminated line in `chunk` through the state machine,
+/// returning the bytes consumed (the end of the last complete line). A
+/// trailing partial line is left out: the writer is mid-append, and the next
+/// refresh re-parses it from the same offset once it completes — feeding a
+/// torn line would corrupt the accumulated state and skip the rest of it.
+fn feed_complete_lines(st: &mut DeriveState, chunk: &str) -> usize {
+    let mut consumed = 0;
+    for line in chunk.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        consumed += line.len();
+        let l = line.strip_suffix('\n').unwrap_or(line);
+        let l = l.strip_suffix('\r').unwrap_or(l);
+        st.feed_line(l);
+    }
+    consumed
+}
+/// The full parse: every line of the transcript through the state machine.
+/// The accumulated state rides out beside the pair (and the consumed byte
+/// offset) so the caller can memo it for the incremental path; the pair alone
+/// is the adapter's signal.
+fn omp_derive_consumed(text: &str) -> Option<(DeriveState, (String, String), usize)> {
+    let mut st = DeriveState::new();
+    let consumed = feed_complete_lines(&mut st, text);
+    st.finalize().map(|pair| (st, pair, consumed))
+}
+/// The pair-only wrapper the unit tests compare against.
+#[cfg(test)]
+fn omp_derive(text: &str) -> Option<(DeriveState, (String, String))> {
+    omp_derive_consumed(text).map(|(st, pair, _)| (st, pair))
 }
 
 fn base_name(s: &str) -> &str {
@@ -1127,36 +1255,96 @@ fn build_snapshot() -> io::Result<Snapshot> {
                 if let Some(tr) = omp_transcript(path) {
                     if let Some(tmt) = file_mtime_epoch(&tr) {
                         // The persistent cache is a memo keyed by the
-                        // transcript mtime: an unmoved transcript is never
-                        // reparsed while the agent sits at its prompt.
+                        // transcript mtime and size: an unmoved transcript
+                        // is never reparsed while the agent sits at its
+                        // prompt. The v4 memo additionally carries the byte
+                        // offset the accumulated state was parsed through:
+                        // an appended transcript — the live-turn case, where
+                        // mtime and size move on every write — resumes the
+                        // state machine at the stored offset and parses only
+                        // the new bytes, instead of rereading a multi-hundred
+                        // megabyte file on every refresh. A shrunk file, or
+                        // one that moved at an unchanged size (a rewrite),
+                        // reparses in full.
                         let cf = cache_home().join("tmux-fzf").join("omp").join(pid);
-                        // the size keys the memo alongside the mtime: an
-                        // append inside the same second moves the size, and
-                        // the cache must not serve the older parse
                         let tsize = std::fs::metadata(&tr).map(|m| m.len()).unwrap_or(0);
-                        // the key carries the derive version: a memo written
-                        // before the turn-close fix must not serve the stale
-                        // state it cached
-                        let ckey = format!("v3 {tmt} {tsize}");
                         let mut derived: Option<(String, String)> = None;
+                        // the state to memo once a parse produced one, and the
+                        // byte offset consumed / file size it was parsed at
+                        let mut memo_state: Option<DeriveState> = None;
+                        let mut memo_off: u64 = 0;
+                        let mut memo_size: u64 = 0;
                         if let Ok(text) = std::fs::read_to_string(&cf) {
                             let mut it = text.lines();
                             let cm = it.next().unwrap_or("").trim().to_string();
-                            let st = it.next().unwrap_or("").to_string();
-                            let de = it.next().unwrap_or("").to_string();
-                            if cm == ckey && !st.is_empty() {
-                                derived = Some((st, de));
+                            if let Some(k) = cm.strip_prefix("v4 ") {
+                                let mut kp = k.split(' ');
+                                let mm = kp.next().and_then(|s| s.parse::<u64>().ok());
+                                let ms = kp.next().and_then(|s| s.parse::<u64>().ok());
+                                let mo = kp.next().and_then(|s| s.parse::<u64>().ok());
+                                if let (Some(mm), Some(ms), Some(mo)) = (mm, ms, mo) {
+                                    if let Some(st) =
+                                        DeriveState::from_memo(it.next().unwrap_or(""))
+                                    {
+                                        if ms == tsize && mm == tmt {
+                                            // unmoved: the memo IS the parse
+                                            derived = st.finalize();
+                                        } else if tsize > ms {
+                                            // appended: continue the state
+                                            // machine from the stored offset
+                                            let mut f =
+                                                std::fs::File::open(&tr).and_then(|mut f| {
+                                                    use std::io::Seek;
+                                                    f.seek(std::io::SeekFrom::Start(mo))
+                                                        .map(|_| f)
+                                                });
+                                            if let Ok(f) = f.as_mut() {
+                                                use std::io::Read;
+                                                let mut buf = String::new();
+                                                if f.read_to_string(&mut buf).is_ok() {
+                                                    let mut nst = st.clone();
+                                                    // only complete lines are
+                                                    // fed; a torn tail stays
+                                                    // unconsumed and is parsed
+                                                    // again on the next refresh
+                                                    let consumed =
+                                                        feed_complete_lines(&mut nst, &buf);
+                                                    derived = nst.finalize();
+                                                    memo_off = mo + consumed as u64;
+                                                    memo_size = mo + buf.len() as u64;
+                                                    memo_state = Some(nst);
+                                                }
+                                            }
+                                        }
+                                        // shrunk, or moved at an unchanged
+                                        // size: a rewrite — the full parse
+                                        // below owns it
+                                    }
+                                }
                             }
                         }
                         if derived.is_none() {
                             if let Ok(text) = std::fs::read_to_string(&tr) {
-                                derived = omp_derive(&text);
+                                if let Some((st, pair, consumed)) = omp_derive_consumed(&text) {
+                                    derived = Some(pair);
+                                    memo_off = consumed as u64;
+                                    memo_size = text.len() as u64;
+                                    memo_state = Some(st);
+                                }
                             }
-                            if let Some((st, de)) = &derived {
+                        }
+                        if derived.is_some() {
+                            if let Some(st) = &memo_state {
                                 if let Some(parent) = cf.parent() {
                                     let _ = std::fs::create_dir_all(parent);
                                 }
-                                let _ = std::fs::write(&cf, format!("{ckey}\n{st}\n{de}\n"));
+                                let _ = std::fs::write(
+                                    &cf,
+                                    format!(
+                                        "v4 {tmt} {memo_size} {memo_off}\n{}\n",
+                                        st.to_memo()
+                                    ),
+                                );
                             }
                         }
                         if let Some((st, de)) = derived {
@@ -1250,23 +1438,60 @@ fn build_snapshot() -> io::Result<Snapshot> {
                     }
                 }
                 if state.is_empty() {
-                    let captured =
+                    let mut captured =
                         tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
                             .unwrap_or_default();
-                    if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
+                    let mut busy_tok = busy_sig(&captured);
+                    if !busy_tok.is_empty() {
                         // A spinner that is not moving is a remnant of a turn
                         // that already finished: re-sample once, because a
                         // running TUI rotates its braille frame between
                         // samples and a frozen one does not.
-                        let first = captured.clone();
-                        std::thread::sleep(std::time::Duration::from_millis(350));
-                        let captured =
-                            tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
-                                .unwrap_or_default();
-                        if captured == first {
-                            state = "done".into();
-                        } else if BUSY_MARKS.iter().any(|m| captured.contains(m)) {
+                        //
+                        // The re-sample is skipped when the previous refresh
+                        // left a spinner token at least a second (and at most
+                        // 30s) old in the persistent per-pane cache (the same
+                        // file the bash half reads and writes): the busy TOKEN
+                        // — the matched frame, not the whole capture, so
+                        // unrelated output changing does not read as rotation
+                        // — differing from the current one proves the spinner
+                        // rotated between the two samples, the same proof the
+                        // sleep re-sample gives, so a pane already known to
+                        // rotate never blocks a refresh on the sleep again.
+                        // No sample, a stale one, or an identical one: sleep
+                        // once as before.
+                        let cap_cf = cache_home().join("tmux-fzf").join("cap").join(pid);
+                        let mut rotating = false;
+                        if let Ok(text) = std::fs::read_to_string(&cap_cf) {
+                            let lines: Vec<&str> = text.lines().collect();
+                            if lines.len() == 2 {
+                                if let Ok(ts) = lines[0].trim().parse::<u64>() {
+                                    let age = tas_now.saturating_sub(ts);
+                                    if (1..=30).contains(&age) && lines[1] != busy_tok {
+                                        rotating = true;
+                                    }
+                                }
+                            }
+                        }
+                        if rotating {
                             state = "running".into();
+                        } else {
+                            let first = captured.clone();
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                            captured =
+                                tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
+                                    .unwrap_or_default();
+                            let second = busy_sig(&captured);
+                            if captured == first {
+                                state = "done".into();
+                            } else if !second.is_empty() {
+                                state = "running".into();
+                                busy_tok = second;
+                            } else {
+                                state = "done".into();
+                            }
+                        }
+                        if state == "running" {
                             // A rotating spinner only means progress while
                             // the agent's process burns CPU: a hung tool
                             // call keeps the TUI animating over an idle tree
@@ -1288,9 +1513,13 @@ fn build_snapshot() -> io::Result<Snapshot> {
                                     state = "stuck".into();
                                 }
                             }
-                        } else {
-                            state = "done".into();
                         }
+                        // this refresh's spinner token feeds the next one's
+                        // rotation check
+                        if let Some(parent) = cap_cf.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(&cap_cf, format!("{}\n{}\n", tas_now, busy_tok));
                     } else if ASK_MARKS.iter().any(|m| captured.contains(m)) {
                         state = "ask".into();
                     }
@@ -1327,16 +1556,19 @@ fn build_snapshot() -> io::Result<Snapshot> {
     }
 
     // git badges: one cached "git status -b --untracked-files=no" per
-    // distinct directory, 30 s, negative results cached the same way
+    // distinct directory, 30 s, negative results cached the same way. The
+    // cache lives in the persistent user cache dir, not the per-picker temp
+    // dir: a second picker open within the window pays zero git calls. Every
+    // stale query is spawned before any is waited on, so a cold refresh pays
+    // one git call's latency, not one per repo.
     let mut paths: Vec<String> = rows.iter().filter(|r| r.len() >= 9).map(|r| r[8].clone()).collect();
     paths.sort();
     paths.dedup();
     paths.retain(|p| !p.is_empty());
     let gnow = now_epoch();
-    let mut git_badges: Vec<String> = Vec::new();
-    for gpath in &paths {
-        let sanitized: String = gpath
-            .chars()
+    let git_dir = cache_home().join("tmux-fzf").join("git");
+    let git_sanitize = |p: &str| -> String {
+        p.chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
                     c
@@ -1344,10 +1576,12 @@ fn build_snapshot() -> io::Result<Snapshot> {
                     '_'
                 }
             })
-            .collect();
-        let gcache = cache_dir.join("git").join(sanitized);
-        let mut gbr = String::new();
-        let mut gdirty = 0u8;
+            .collect()
+    };
+    // (directory, cache path, child) per stale query, in sorted-path order
+    let mut git_pending: Vec<(String, std::path::PathBuf, std::process::Child)> = Vec::new();
+    for gpath in &paths {
+        let gcache = git_dir.join(git_sanitize(gpath));
         let mut fresh = false;
         if let Ok(text) = std::fs::read_to_string(&gcache) {
             let lines: Vec<&str> = text.lines().collect();
@@ -1355,41 +1589,82 @@ fn build_snapshot() -> io::Result<Snapshot> {
                 if let Ok(epoch) = lines[0].parse::<u64>() {
                     if gnow.saturating_sub(epoch) <= 30 {
                         fresh = true;
-                        gbr = lines[1].to_string();
-                        gdirty = lines[2].parse::<u8>().unwrap_or(0);
                     }
                 }
             }
         }
         if !fresh {
-            let gout = std::process::Command::new("git")
+            match std::process::Command::new("git")
                 .args(["-C", gpath, "status", "--porcelain=v1", "-b", "--untracked-files=no"])
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-            // command substitution strips trailing newlines on the bash side;
-            // the dirty test is "there is a second line", not "a newline exists"
-            let gout = gout.trim_end_matches('\n').to_string();
-            if let Some(first) = gout.lines().next() {
-                if let Some(stripped) = first.strip_prefix("## ") {
-                    gbr = stripped.to_string();
-                    // the branch stops at the first "...": the tracking and
-                    // ahead/behind suffix is not part of the badge
-                    if let Some(p) = gbr.find("...") {
-                        gbr.truncate(p);
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(child) => git_pending.push((gpath.clone(), gcache, child)),
+                Err(_) => {
+                    // spawn failed: cache the negative result like an empty
+                    // answer would, so the retry storm stays off
+                    let _ = std::fs::create_dir_all(&git_dir);
+                    let tmp = gcache.with_extension("tmp");
+                    let _ = std::fs::write(&tmp, format!("{gnow}\n\n0\n"));
+                    let _ = std::fs::rename(&tmp, &gcache);
+                }
+            }
+        }
+    }
+    if !git_pending.is_empty() {
+        let _ = std::fs::create_dir_all(&git_dir);
+    }
+    // wait in spawn order — the sorted-path order — so the badge list comes
+    // out ordered alike; each result lands in its cache row for the ordered
+    // pass below
+    for (_gpath, gcache, child) in git_pending {
+        let (gbr, gdirty) = match child.wait_with_output() {
+            Ok(out) => {
+                // command substitution strips trailing newlines on the bash
+                // side; the dirty test is "there is a second line", not "a
+                // newline exists"
+                let gout =
+                    String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
+                let mut gbr = String::new();
+                let mut gdirty = 0u8;
+                if let Some(first) = gout.lines().next() {
+                    if let Some(stripped) = first.strip_prefix("## ") {
+                        gbr = stripped.to_string();
+                        // the branch stops at the first "...": the tracking
+                        // and ahead/behind suffix is not part of the badge
+                        if let Some(p) = gbr.find("...") {
+                            gbr.truncate(p);
+                        }
+                    }
+                }
+                if gout.contains('\n') {
+                    gdirty = 1;
+                }
+                (gbr, gdirty)
+            }
+            Err(_) => (String::new(), 0u8),
+        };
+        let _ = std::fs::create_dir_all(&git_dir);
+        let tmp = gcache.with_extension("tmp");
+        let _ = std::fs::write(&tmp, format!("{gnow}\n{gbr}\n{gdirty}\n"));
+        let _ = std::fs::rename(&tmp, &gcache);
+    }
+    // every directory now carries a cache row — fresh ones from an earlier
+    // refresh, stale ones from the spawns above — and the badge list is
+    // built in the sorted-path order the renderers index it in
+    let mut git_badges: Vec<String> = Vec::new();
+    for gpath in &paths {
+        let gcache = git_dir.join(git_sanitize(gpath));
+        if let Ok(text) = std::fs::read_to_string(&gcache) {
+            let lines: Vec<&str> = text.lines().collect();
+            if lines.len() == 3 {
+                if let Ok(epoch) = lines[0].parse::<u64>() {
+                    if gnow.saturating_sub(epoch) <= 30 && !lines[1].is_empty() {
+                        git_badges.push(format!("{}{sep}{}{sep}{}", gpath, lines[1], lines[2]));
                     }
                 }
             }
-            if gout.contains('\n') {
-                gdirty = 1;
-            }
-            std::fs::create_dir_all(cache_dir.join("git")).ok();
-            let tmp = gcache.with_extension("tmp");
-            std::fs::write(&tmp, format!("{gnow}\n{gbr}\n{gdirty}\n")).ok();
-            std::fs::rename(&tmp, &gcache).ok();
-        }
-        if !gbr.is_empty() {
-            git_badges.push(format!("{gpath}{sep}{gbr}{sep}{gdirty}"));
         }
     }
 
@@ -3236,6 +3511,12 @@ mod tests {
     use super::*;
     use ratatui::style::Modifier;
 
+    /// The pair the adapter publishes: omp_derive also hands back the
+    // accumulated state, which only the incremental memo consumes.
+    fn derive(text: &str) -> Option<(String, String)> {
+        omp_derive(text).map(|(_, pair)| pair)
+    }
+
     #[test]
     fn native_busy_flags_non_shells_and_spares_shells() {
         // a shell at its prompt (and the empty command) stays stateless
@@ -3456,7 +3737,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"m2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_q1\",\"name\":\"ask\",\"arguments\":{\"i\":\"Should I push?\"},\"intent\":\"Should I push?\"}]}}\n",
         );
         assert_eq!(
-            omp_derive(ask_pending),
+            derive(ask_pending),
             Some(("ask".to_string(), "Should I push?".to_string()))
         );
         // answered, an open turn whose todo list has a task in progress is
@@ -3467,7 +3748,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"m5\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_t1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Verify\",\"tasks\":[{\"content\":\"Wire the adapter\",\"status\":\"in_progress\"},{\"content\":\"Write tests\",\"status\":\"pending\"}]}]},\"content\":[]}}\n",
         );
         assert_eq!(
-            omp_derive(working),
+            derive(working),
             Some(("working".to_string(), "▱▱▱▱ 0/2 Wire the adapter".to_string()))
         );
         // an open turn without a todo list names the tool that runs
@@ -3475,7 +3756,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"m4\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_r1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Running tests\"}]}}\n",
         );
         assert_eq!(
-            omp_derive(tool_action),
+            derive(tool_action),
             Some(("working".to_string(), "bash · Running tests".to_string()))
         );
         // a finished turn reads done with its last reply as the detail
@@ -3483,7 +3764,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"m6\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All tests pass.\"}]}}\n",
         );
         assert_eq!(
-            omp_derive(finished),
+            derive(finished),
             Some(("done".to_string(), "All tests pass.".to_string()))
         );
         // a user message after the last assistant message reopens the turn
@@ -3491,13 +3772,71 @@ mod tests {
             "{finished}{{\"type\":\"message\",\"id\":\"m7\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"now push\"}}]}}}}\n"
         );
         assert_eq!(
-            omp_derive(&reopened),
+            derive(&reopened),
             Some(("working".to_string(), String::new()))
         );
         // a transcript with no assistant message says nothing: the adapter
         // does not fire and the capture heuristic owns the pane
         let empty = "{\"type\":\"session\",\"id\":\"t\"}\n";
-        assert_eq!(omp_derive(empty), None);
+        assert_eq!(derive(empty), None);
+    }
+
+    #[test]
+    fn busy_sig_reads_the_leftmost_spinner_token() {
+        assert_eq!(busy_sig("╭── ⣠ 12s │ proj\nπ >"), "⣠");
+        assert_eq!(busy_sig("╭── ⡆ 2m │ cwd\nπ ⡆ title"), "⡆");
+        assert_eq!(busy_sig("plain shell prompt"), "");
+        assert_eq!(busy_sig("Thinking about it"), "Thinking");
+        // the token changes as the frame turns: this is what the cap-sample
+        // rotation shortcut compares, so unrelated output changing does not
+        // read as a spinner turning
+        assert_ne!(busy_sig("╭── ⣠ 12s │ proj"), busy_sig("╭── ⣄ 12s │ proj"));
+        assert_eq!(busy_sig("╭── ⣠ 12s │ proj"), busy_sig("╭── ⣠ 13s │ other"));
+    }
+
+    #[test]
+    fn derive_state_memo_roundtrips_and_resumes_incrementally() {
+        let first = concat!(
+            "{\"type\":\"message\",\"id\":\"m1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"go\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"m2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Run tests\"}]}}\n",
+        );
+        let second = concat!(
+            "{\"type\":\"message\",\"id\":\"m3\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All green.\"}]}}\n",
+        );
+        let full = format!("{first}{second}");
+        let (st_full, pair_full) = omp_derive(&full).unwrap();
+        assert_eq!(pair_full, ("done".to_string(), "All green.".to_string()));
+        // the memo carries every field: round-trip keeps state and answer
+        let memo = st_full.to_memo();
+        let back = DeriveState::from_memo(&memo).expect("memo must parse");
+        assert_eq!(back.to_memo(), memo);
+        assert_eq!(back.finalize(), Some(pair_full.clone()));
+        // a memo that splits wrong fails closed and the caller reparses
+        assert!(DeriveState::from_memo("too\u{1f}few").is_none());
+        // incremental resume: parse the first chunk, memo, continue the
+        // second chunk from the stored state — same pair as the full parse
+        let mut st1 = DeriveState::new();
+        let c1 = feed_complete_lines(&mut st1, first);
+        assert_eq!(c1, first.len());
+        assert_eq!(
+            st1.finalize(),
+            Some(("working".to_string(), "bash · Run tests".to_string()))
+        );
+        let mut st2 = DeriveState::from_memo(&st1.to_memo()).unwrap();
+        let c2 = feed_complete_lines(&mut st2, second);
+        assert_eq!(c2, second.len());
+        assert_eq!(st2.finalize(), Some(pair_full.clone()));
+        // a torn tail is not consumed and does not corrupt the state; once
+        // the write completes, re-reading from the same offset matches the
+        // full parse
+        let mut torn_st = DeriveState::new();
+        let torn = &full[..full.len() - 20];
+        let c3 = feed_complete_lines(&mut torn_st, torn);
+        assert_eq!(c3, first.len(), "only the complete line is consumed");
+        let mut st4 = torn_st.clone();
+        let c4 = feed_complete_lines(&mut st4, &full[c3..]);
+        assert_eq!(c3 + c4, full.len());
+        assert_eq!(st4.finalize(), Some(pair_full));
     }
 
     #[test]
@@ -3513,7 +3852,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All done.\"}]}}\n",
         );
         assert_eq!(
-            omp_derive(closed),
+            derive(closed),
             Some(("done".to_string(), "All done.".to_string()))
         );
         // a real multi-turn transcript: every user message between assistant
@@ -3528,7 +3867,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"a3\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All done.\"}]}}\n",
         );
         assert_eq!(
-            omp_derive(multi),
+            derive(multi),
             Some(("done".to_string(), "All done.".to_string()))
         );
         // the same transcript without the last stop: the trailing user
@@ -3539,7 +3878,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"u2\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"again\"}]}}\n",
         );
         assert_eq!(
-            omp_derive(trailing),
+            derive(trailing),
             Some(("working".to_string(), String::new()))
         );
     }
@@ -3588,7 +3927,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Plan\",\"tasks\":[{\"content\":\"Draft\",\"status\":\"done\"},{\"content\":\"Review\",\"status\":\"done\"},{\"content\":\"Wire the adapter\",\"status\":\"in_progress\"}]},{\"name\":\"Ship\",\"tasks\":[{\"content\":\"Write tests\",\"status\":\"pending\"},{\"content\":\"Push\",\"status\":\"pending\"}]}]},\"content\":[]}}\n",
         );
         assert_eq!(
-            omp_derive(multi),
+            derive(multi),
             Some((
                 "working".to_string(),
                 "▰▰▱▱ 2/5 Wire the adapter".to_string()
@@ -3600,7 +3939,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Ship\",\"tasks\":[{\"content\":\"Draft\",\"status\":\"done\"},{\"content\":\"Review\",\"status\":\"done\"},{\"content\":\"Ship\",\"status\":\"in_progress\"}]}]},\"content\":[]}}\n",
         );
         assert_eq!(
-            omp_derive(nearly),
+            derive(nearly),
             Some(("working".to_string(), "▰▰▰▱ 2/3 Ship".to_string()))
         );
         // an all-done list fills the bar; with no task in progress the
@@ -3610,7 +3949,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Ship\",\"tasks\":[{\"content\":\"Draft\",\"status\":\"done\"},{\"content\":\"Review\",\"status\":\"done\"}]}]},\"content\":[]}}\n",
         );
         assert_eq!(
-            omp_derive(all_done),
+            derive(all_done),
             Some((
                 "working".to_string(),
                 "▰▰▰▰ 2/2 bash · Running tests".to_string()
@@ -3621,7 +3960,7 @@ mod tests {
             "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"Running tests\"}]}}\n",
         );
         assert_eq!(
-            omp_derive(no_todo),
+            derive(no_todo),
             Some(("working".to_string(), "bash · Running tests".to_string()))
         );
     }

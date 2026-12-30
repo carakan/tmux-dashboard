@@ -680,6 +680,8 @@ snapshot_rust() {
 
 compute_snapshot() {
     local tas_dir tas_now agent_re agent_roots gpath gnow gbr gdirty gcache gout gt fresh
+    local cap_cf cap_prev capl ci git_cachedir git_all git_stale entry capline gtline busy_tok
+    local -a capl gt
     if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ] && snapshot_rust; then
         return 0
     fi
@@ -927,6 +929,9 @@ compute_snapshot() {
     # persistent CPU samples for the stuck check: a render cache, not a daemon
     stuck_dir="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/stuck"
     mkdir -p "$stuck_dir" 2>/dev/null
+    # persistent capture samples for the spinner rotation check (one file per
+    # pane, written by the busy branch below): same cache root, same reason
+    mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap" 2>/dev/null
     tas_now=$(date +%s)
     # The state resolution runs per pane on every refresh (every 2s and on
     # every keystroke that recomputes), so the file reads are $(< file)
@@ -1050,18 +1055,50 @@ compute_snapshot() {
                 if [[ -z "$state" ]]; then
                     captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
                     if [[ "$captured" =~ $busy_re ]]; then
+                        busy_tok="${BASH_REMATCH[0]}"
                         # A spinner that is not moving is a remnant of a turn
                         # that already finished: re-sample once, because a
                         # running TUI rotates its braille frame between
                         # samples and a frozen one does not. A finished turn
                         # must read as the finished icon, not the spinner.
-                        first=$captured
-                        sleep 0.35
-                        captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
-                        if [[ "$captured" == "$first" ]]; then
-                            state=done
-                        elif [[ "$captured" =~ $busy_re ]]; then
+                        #
+                        # The re-sample is skipped when the previous refresh
+                        # left a spinner token at least a second (and at most
+                        # 30s) old in the persistent per-pane cache: the busy
+                        # TOKEN — the matched frame, not the whole capture, so
+                        # unrelated output changing does not read as rotation —
+                        # differing from the current one proves the spinner
+                        # rotated between the two samples, the same proof the
+                        # sleep re-sample gives, so a pane already known to
+                        # rotate never blocks a refresh on the sleep again.
+                        # No sample, a stale one, or an identical one: sleep
+                        # once as before.
+                        cap_cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap/$pid"
+                        cap_prev=""
+                        if [[ -f "$cap_cf" ]]; then
+                            capl=()
+                            while IFS= read -r capline; do capl+=("$capline"); done < "$cap_cf"
+                            if [ "${#capl[@]}" -eq 2 ] && [[ "${capl[0]}" =~ ^[0-9]+$ ]] \
+                                && (( tas_now - capl[0] >= 1 && tas_now - capl[0] <= 30 )); then
+                                cap_prev="${capl[1]}"
+                            fi
+                        fi
+                        if [[ -n "$cap_prev" && "$busy_tok" != "$cap_prev" ]]; then
                             state=running
+                        else
+                            first=$captured
+                            sleep 0.35
+                            captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                            if [[ "$captured" == "$first" ]]; then
+                                state=done
+                            elif [[ "$captured" =~ $busy_re ]]; then
+                                state=running
+                                busy_tok="${BASH_REMATCH[0]}"
+                            else
+                                state=done
+                            fi
+                        fi
+                        if [[ "$state" == running ]]; then
                             # A rotating spinner only means progress while the
                             # agent's process burns CPU: a hung tool call keeps
                             # the TUI animating over an idle tree
@@ -1072,9 +1109,11 @@ compute_snapshot() {
                                 && cpu_idle_long "$apid" "${TMUX_FZF_STUCK_SECS:-600}"; then
                                 state=stuck
                             fi
-                        else
-                            state=done
                         fi
+                        # this refresh's spinner token feeds the next one's
+                        # rotation check
+                        printf '%s\n%s\n' "$tas_now" "$busy_tok" > "$cap_cf.tmp" 2>/dev/null \
+                            && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
                     elif [[ "$captured" =~ $ask_re ]]; then
                         state=ask
                     fi
@@ -1129,33 +1168,64 @@ compute_snapshot() {
     # Git context per pane directory for the row badge — one cached
     # "git status -b --untracked-files=no" per distinct directory, so a
     # refresh pays at most one git call per repo, never one per keystroke.
-    # A directory that is not a repo is cached negative for the same 30s the
-    # results live, so the probe cost is paid once either way.
+    # The cache lives in the persistent user cache dir, not the per-picker
+    # temp dir: a second picker open within the 30s window pays zero git
+    # calls. Every stale query runs concurrently — all stale directories
+    # are spawned as background jobs and waited on together — so a cold
+    # refresh pays one git call's latency, not one per repo. A directory
+    # that is not a repo is cached negative for the same 30s the results
+    # live, so the probe cost is paid once either way.
     git_badges=""
     gnow=$(date +%s)
+    git_cachedir="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/git"
+    git_all=""
+    git_stale=""
     while IFS= read -r gpath; do
         [ -n "$gpath" ] || continue
-        gcache="$cache_dir/git/$(printf '%s' "$gpath" | tr -c 'A-Za-z0-9_.-' '_')"
-        gbr=""; gdirty=0; fresh=0
+        gcache="$git_cachedir/$(printf '%s' "$gpath" | tr -c 'A-Za-z0-9_.-' '_')"
+        fresh=0
         if [[ -f "$gcache" ]]; then
             gt=()
-            mapfile -t gt < "$gcache" 2>/dev/null || gt=()
+            while IFS= read -r gtline; do gt+=("$gtline"); done < "$gcache"
             if [ "${#gt[@]}" -eq 3 ] && [[ "${gt[0]}" =~ ^[0-9]+$ ]] && (( gnow - gt[0] <= 30 )); then
-                fresh=1; gbr="${gt[1]}"; gdirty="${gt[2]}"
+                fresh=1
             fi
         fi
-        if (( fresh == 0 )); then
-            gout=$(git -C "$gpath" status --porcelain=v1 -b --untracked-files=no 2>/dev/null)
-            if [[ "${gout%%$'\n'*}" == "## "* ]]; then
-                gbr="${gout%%$'\n'*}"; gbr="${gbr#\#\# }"; gbr="${gbr%%...*}"
-                [[ "$gout" == *$'\n'* ]] && gdirty=1
-            fi
-            mkdir -p "$cache_dir/git" 2>/dev/null
-            printf '%s\n%s\n%s\n' "$gnow" "$gbr" "$gdirty" > "$gcache.tmp" 2>/dev/null \
-                && mv -f "$gcache.tmp" "$gcache" 2>/dev/null
-        fi
-        [ -n "$gbr" ] && git_badges+="${gpath}${sep}${gbr}${sep}${gdirty}"$'\n'
+        git_all+="${gpath}${sep}${gcache}"$'\n'
+        (( fresh )) || git_stale+="${gpath}${sep}${gcache}"$'\n'
     done <<< "$(printf '%s\n' "$panes_raw" | cut -d"$sep" -f9 | sort -u)"
+    if [[ -n "$git_stale" ]]; then
+        mkdir -p "$git_cachedir" 2>/dev/null
+        while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+            gpath="${entry%%$sep*}"
+            (
+                gcache="${entry#*$sep}"
+                gout=$(git -C "$gpath" status --porcelain=v1 -b --untracked-files=no 2>/dev/null)
+                gbr=""; gdirty=0
+                if [[ "${gout%%$'\n'*}" == "## "* ]]; then
+                    gbr="${gout%%$'\n'*}"; gbr="${gbr#\#\# }"; gbr="${gbr%%...*}"
+                    [[ "$gout" == *$'\n'* ]] && gdirty=1
+                fi
+                printf '%s\n%s\n%s\n' "$gnow" "$gbr" "$gdirty" > "$gcache.tmp" 2>/dev/null \
+                    && mv -f "$gcache.tmp" "$gcache" 2>/dev/null
+            ) &
+        done <<< "$git_stale"
+        wait
+    fi
+    # every directory now carries a cache row — fresh ones from an earlier
+    # refresh, stale ones from the jobs above — and the badge list is built
+    # in the sorted-path order the renderers index it in
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        gpath="${entry%%$sep*}"
+        gcache="${entry#*$sep}"
+        [ -f "$gcache" ] || continue
+        gt=()
+        while IFS= read -r gtline; do gt+=("$gtline"); done < "$gcache"
+        [ "${#gt[@]}" -eq 3 ] || continue
+        [ -n "${gt[1]}" ] && git_badges+="${gpath}${sep}${gt[1]}${sep}${gt[2]}"$'\n'
+    done <<< "$git_all"
     export git_badges
 }
 
