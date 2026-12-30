@@ -2173,7 +2173,7 @@ fn state_style(state: &str, tick: u64) -> (String, Style) {
             )
         }
         "done" => ("✓".into(), Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
-        "ready" => ("\u{f040a}".into(), Style::default().fg(Color::Green)),
+        "ready" => ("\u{f0e83}".into(), Style::default().fg(Color::Green)),
         "wait" => ("⏳".into(), Style::default().fg(Color::Cyan)),
         "parked" => ("⏸".into(), Style::default().fg(Color::DarkGray)),
         "dead" => (
@@ -2400,7 +2400,7 @@ fn print_segment() -> io::Result<()> {
     const STATES: [&str; 8] = ["STUCK", "ASK", "RUNNING", "DONE", "READY", "WAIT", "PARKED", "DEAD"];
     const DFLTC: [&str; 8] = ["1;31", "1;31", "1;33", "1;32", "32", "36", "2", "2;31"];
     // G_RUN empty means "the live spinner frame", which the segment pins to ⣽.
-    const DFLTG: [&str; 8] = ["\u{26a0}", "\u{1f514}", "\u{28fd}", "✓", "\u{f040a}", "⏳", "⏸", "✝"];
+    const DFLTG: [&str; 8] = ["\u{26a0}", "\u{1f514}", "\u{28fd}", "✓", "\u{f0e83}", "⏳", "⏸", "✝"];
     let mut out = String::new();
     let pulse = seg_spin_parity();
     for (i, st) in STATES.iter().enumerate() {
@@ -3640,7 +3640,7 @@ mod tests {
 
     #[test]
     fn ready_state_has_its_own_glyph_and_the_old_idle_name_is_gone() {
-        assert_eq!(state_style("ready", 0).0, "\u{f040a}");
+        assert_eq!(state_style("ready", 0).0, "\u{f0e83}");
         // the renamed state must not answer to the old name
         assert_eq!(state_style("idle", 0).0, " ");
         let agents = vec![

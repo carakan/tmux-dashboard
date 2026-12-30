@@ -10,7 +10,7 @@ export HOME="$SANDBOX"   # no real sidecar leaks in
 
 out=$("$REPO_ROOT/scripts/.status")
 assert_contains "running count shown" "$(printf '\033[1;33m⣽ 1\033[0m')" "$out"
-assert_contains "ready count shown with the ready icon" "$(printf '\033[32m󰐊 1\033[0m')" "$out"
+assert_contains "ready count shown with the ready icon" "$(printf '\033[32m󰺃 1\033[0m')" "$out"
 # regression: a frozen spinner is a remnant of a finished turn, not a working
 # one — the finished icon appears even without a sidecar
 assert_contains "a frozen spinner reads as done" "$(printf '\033[1;32m✓ 1\033[0m')" "$out"
@@ -31,7 +31,7 @@ printf 'done\n' > "$TAS/panes/ops_%5.status"
 out3=$("$REPO_ROOT/scripts/.status")
 assert_contains "sidecar done counts every tracked pane" "$(printf '\033[1;32m✓ 3\033[0m')" "$out3"
 case "$out3" in
-    *'󰐊'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the ready inference leaked past the sidecar" ;;
+    *'󰺃'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the ready inference leaked past the sidecar" ;;
     *)     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   exact state replaces inference on a ready pane" ;;
 esac
 
@@ -47,7 +47,7 @@ touch -t "$old" "$TAS/panes/ops_%5.status"
 out4=$("$REPO_ROOT/scripts/.status")
 case "$out4" in
     *'🔔'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned the pane" ;;
-    *'󰐊'*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale ask falls back to inference" ;;
+    *'󰺃'*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale ask falls back to inference" ;;
     *)     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL stale ask neither pinned nor fell back" ;;
 esac
 # regression: the original bug — a stale ask on a pane that is working now

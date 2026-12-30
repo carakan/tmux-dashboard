@@ -24,7 +24,7 @@ assert_contains "the override survives a cached serve" "claude $(printf '\033[38
 out=$(TMUX_FZF_GLYPH_IDLE='!' TMUX_FZF_COLOR_IDLE='#ff0000' \
     "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
 assert_contains "the ready row keeps the built-in glyph when the old IDLE var is set" \
-    "claude $(printf '\033[32m󰐊\033[0m')" "$out"
+    "claude $(printf '\033[32m󰺃\033[0m')" "$out"
 case "$out" in
     *"$(printf '\033[38;2;255;0;0m')"*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the old IDLE color still paints a row" ;;
     *) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the removed IDLE variable is ignored" ;;

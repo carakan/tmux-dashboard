@@ -505,7 +505,7 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
 }
 
 # A finished turn keeps the done glyph (✓) for TMUX_FZF_DONE_SECS seconds
-# after the agent stopped producing output, then becomes ready (󰐊).
+# after the agent stopped producing output, then becomes ready (󰺃).
 done_secs="${TMUX_FZF_DONE_SECS:-60}"
 [[ "$done_secs" =~ ^[0-9]+$ ]] || done_secs=60
 
@@ -586,7 +586,7 @@ resolve_styles() {
     local name st dflt v code hex
     G_RUN="${TMUX_FZF_GLYPH_RUNNING:-}"
     G_DONE="${TMUX_FZF_GLYPH_DONE:-✓}"
-    G_READY="${TMUX_FZF_GLYPH_READY:-󰐊}"
+    G_READY="${TMUX_FZF_GLYPH_READY:-󰺃}"
     G_ASK="${TMUX_FZF_GLYPH_ASK:-🔔}"
     G_WAIT="${TMUX_FZF_GLYPH_WAIT:-⏳}"
     G_PARKED="${TMUX_FZF_GLYPH_PARKED:-⏸}"
@@ -743,7 +743,7 @@ compute_snapshot() {
     # lines inspected; a spinner or "esc to interrupt" means running, a
     # question on screen means ask, anything else means the turn is over.
     # A finished turn shows the done glyph (✓) for TMUX_FZF_DONE_SECS seconds
-    # after it finished, then turns ready (󰐊): done is the "a turn just ended"
+    # after it finished, then turns ready (󰺃): done is the "a turn just ended"
     # state, ready the "at the prompt waiting for you" one.
     # Dead panes
     # — any pane, agent or not — come straight from tmux's dead flag. Agent
@@ -1120,7 +1120,7 @@ compute_snapshot() {
                 fi
                 # No sign of a running turn: the turn is over (or the agent is
                 # at its prompt). finish_state below decides between done (✓,
-                # inside the TMUX_FZF_DONE_SECS window) and ready (󰐊).
+                # inside the TMUX_FZF_DONE_SECS window) and ready (󰺃).
                 [[ -n "$state" ]] || state=done
             fi
             # finished panes: the done glyph (✓) for done_secs after the

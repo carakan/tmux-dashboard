@@ -225,7 +225,7 @@ cmd_sidebar() {
                     case "$state" in
                         running) g='⣽'; c='33' ;;
                         ask)     g='🔔'; c='31' ;;
-                        ready)   g='󰐊'; c='32' ;;
+                        ready)   g='󰺃'; c='32' ;;
                         done)    g='✓'; c='1;32' ;;
                         wait)    g='⏳'; c='36' ;;
                         parked)  g='⏸'; c='90' ;;

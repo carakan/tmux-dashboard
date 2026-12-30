@@ -34,7 +34,7 @@ line=$(printf '%s\n' "$out" | grep 'claude' | head -1)
 assert_contains "an agent pane keeps the spinning glyph" "claude $RUN" "$line"
 line=$(printf '%s\n' "$out" | grep 'dev:2.0' | head -1)
 case "$line" in
-    *"$RUN"* | *"$NAT"* | *"✓"* | *"󰐊"*)
+    *"$RUN"* | *"$NAT"* | *"✓"* | *"󰺃"*)
         TESTS_FAIL=$((TESTS_FAIL + 1)); echo "  FAIL the shell at its prompt got a glyph" ;;
     *)
         TESTS_PASS=$((TESTS_PASS + 1)); echo "  ok   the shell at its prompt stays stateless" ;;

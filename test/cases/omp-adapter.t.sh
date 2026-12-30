@@ -52,7 +52,7 @@ T="$OMPDIR/t.jsonl"
 ASK=$'\033[1;31m🔔\033[0m'
 RUN=$'\033[1;33m⣽\033[0m'
 DONE=$'\033[1;32m✓\033[0m'
-READY=$'\033[32m󰐊\033[0m'
+READY=$'\033[32m󰺃\033[0m'
 
 render() { "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null; }
 # the window header and the window line of a multi-pane window carry the

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# State lifecycle: the old idle state is ready with its own icon (󰐊), and the
+# State lifecycle: the old idle state is ready with its own icon (󰺃), and the
 # done glyph (✓) is shown only for TMUX_FZF_DONE_SECS (default 60s) after the
 # agent finished work, then the pane turns ready. Covers inferred finishes
 # (tmux's pane_last_output_time), the sidecar done mtime, the marker fallback
@@ -8,7 +8,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 sep=$'\x1f'
-READY=$'\033[32m󰐊\033[0m'
+READY=$'\033[32m󰺃\033[0m'
 DONE=$'\033[1;32m✓\033[0m'
 stub_tmux
 export HOME="$SANDBOX"
@@ -35,14 +35,14 @@ render_env() { # render_env VAR=val ...
 
 # --- the default fixture: a fresh finish is done, an old one is ready --------
 # %4 is the frozen-spinner fixture (the turn just ended: last output now);
-# %5 is the idle wrapper agent (last output long ago). done is ✓, ready is 󰐊.
+# %5 is the idle wrapper agent (last output long ago). done is ✓, ready is 󰺃.
 rm -rf "$TMUX_FZF_PANE_CACHE"; mkdir -p "$TMUX_FZF_PANE_CACHE"
 out=$(render)
 assert_contains "the snapshot asks tmux for pane_last_output_time" "pane_last_output_time" "$(cat "$STUB_TMUX_LOG")"
 assert_contains "a fresh finished pane renders the done icon" "claude $DONE" "$out"
 assert_contains "an aged finished pane renders the ready icon" "claude $READY" "$out"
 line=$(printf '%s\n' "$out" | grep 'ops-wt')
-assert_contains "the ready pane carries 󰐊" "claude $READY" "$line"
+assert_contains "the ready pane carries 󰺃" "claude $READY" "$line"
 case "$out" in
     *"claude $(printf '\033[32m○\033[0m')"*)
         TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the old idle circle survived the rename" ;;
@@ -52,14 +52,14 @@ esac
 # the session line counts done and ready separately
 line=$(printf '%s\n' "$out" | grep '▸ ops' | head -1)
 assert_contains "session counts done" "$(printf '\033[1;32m✓ 1\033[0m')" "$line"
-assert_contains "session counts ready" "$(printf '\033[32m󰐊 1\033[0m')" "$line"
+assert_contains "session counts ready" "$(printf '\033[32m󰺃 1\033[0m')" "$line"
 
 # the legend names ready, not idle
 stub_fzf_pick "$SANDBOX/dump-legend"
 HOME="$SANDBOX" "$REPO_ROOT/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV_L=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/dump-legend")
 assert_contains "legend explains done" "$(printf '\033[1;32m✓\033[0m done')" "$ARGV_L"
-assert_contains "legend explains ready" "$(printf '\033[32m󰐊\033[0m ready')" "$ARGV_L"
+assert_contains "legend explains ready" "$(printf '\033[32m󰺃\033[0m ready')" "$ARGV_L"
 printf '%s\n' "$ARGV_L" | grep -q ' idle' \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL legend still says idle"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   legend no longer says idle"; }
@@ -168,7 +168,7 @@ assert_eq "agents contract names the done state" "done" "$st4"
 
 # the status segment counts ready with its icon
 seg=$("$REPO_ROOT/scripts/.pane-render" status 2>/dev/null)
-assert_contains "status segment counts ready" "$(printf '\033[32m󰐊 1\033[0m')" "$seg"
+assert_contains "status segment counts ready" "$(printf '\033[32m󰺃 1\033[0m')" "$seg"
 assert_contains "status segment counts done" "$(printf '\033[1;32m✓ 1\033[0m')" "$seg"
 
 # agent-hub's single-pane state: idle capture -> ready, sidecar done ages out
