@@ -510,3 +510,182 @@ unbuilt board); a theme palette file (the `TMUX_FZF_COLOR_*` and
 `scripts/.envs:105`); and the empty-state distinctions, scroll indicators,
 hover underlines and spinner animation (fzf and the board already carry
 them, or they are chrome this repo's pickers do not have).
+
+## From gavraz/recon — candidate features (evaluated, undecided)
+
+A shallow clone of `https://github.com/gavraz/recon` (v0.7.0): a single
+Rust binary (ratatui + crossterm) that manages Claude Code sessions in tmux
+— a table dashboard, a tamagotchi pixel-art view, and the verbs `launch`,
+`new`, `resume`, `next`, `json`, `park`/`unpark` and `config`
+(`src/cli.rs:14`). It polls every 2 seconds (CLAUDE.md) and derives
+everything from three reads: `tmux list-panes` plus `tmux capture-pane` for
+state (`src/session.rs:1124`), `~/.claude/sessions/{PID}.json` for the
+process-to-session join (`src/session.rs:465`), and
+`~/.claude/projects/*/*.jsonl` for tokens, model and timestamps
+(`src/session.rs:706`). The architecture differs from this repo everywhere
+— one compiled binary scraping the pane versus bash plus an optional Rust
+board and fzf pickers deriving state from sidecars, transcripts and capture
+— and it is Claude-only: a pane counts as an agent when its command is
+`claude`, a version number or `node` (`src/session.rs:1233`), while this
+repo walks the process tree for thirteen agent kinds
+(`scripts/.pane-render:756`). What it overlaps this repo already carries —
+do not rebuild: the agent list and its states (`scripts/.pane-render`), the
+capture heuristic with claude's spinners and "esc to interrupt"
+(`scripts/.pane-render:226`) and the ask vocabulary
+(`scripts/.pane-render:232`), git branch and dirtiness badges
+(`scripts/.pane-render:1168`), the sidebar (`scripts/agent-hub.sh:198`),
+the popup preview (`scripts/.preview-full:54`), the status segment
+(`scripts/.status`), revive of closed agents with `claude --continue`
+(`main.tmux:66`, `scripts/revive.sh:77`), the layout snapshot/restore
+(`scripts/agent-hub.sh:360,373`), MRU ordering (`scripts/mru.sh`), window
+naming (`scripts/agent-hub.sh:432`), and the popup-verb tmux.conf ships
+(this repo: the launch key at `main.tmux:40`). What follows is what recon
+has and this repo does not, ordered by value per cost. All five are
+proposals, not decisions.
+
+1. **Per-agent context usage, model and effort.** recon parses each live
+   session's JSONL for `message.model`, the effort level and the cumulative
+   input/output tokens (`src/session.rs:706`, incrementally from the
+   previous file size), maps the model id to a display name and a per-model
+   context window (`src/model.rs:31,50` — a table synced from Anthropic's
+   models overview, 1M versus 200k per model, not per tier), and renders
+   the ratio as `45k / 1M` coloured yellow past 75% and red past 90%
+   (`src/session.rs:122`; the view mode draws it as a per-agent context
+   bar, `src/view_ui.rs:328`). Nothing here shows a session's context
+   budget or its model: the transcript adapter is omp-only
+   (`scripts/.pane-render:293`), the claude adapter is open (paneboard
+   entry 13, zazencodes entry 1), and the quota probe is provider rate
+   limits, not session context (`README.md:538`). Where it lands: the
+   claude transcript adapter publishes usage and model through the v2
+   sidecar channel (`state<US>detail`, `scripts/.pane-render:298`) and the
+   preview header and the board row render the ratio; the window table is
+   data that belongs beside the glyph tables. Cost: medium. Recommendation:
+   later — gated on the claude adapter, and "about to fill the context" is
+   the one attention signal the segment does not carry. **Open** — not
+   implemented.
+
+2. **Structural prompt detection: selection menus and Esc-to-cancel.**
+   recon's pane_status (`src/session.rs:1124`) matches structure, not
+   phrasing: "Esc to cancel" on the last non-empty line reads Input, a line
+   starting with a Claude activity glyph (the dingbat range, the record
+   symbol ⏺ and the middle dot ·, `src/session.rs:1176`) that contains "…"
+   reads Working, and any "❯ N." selection line — a permission or
+   plan-approval menu — reads Input. This repo's heuristics are phrase
+   lists: `busy_re` carries the braille and dingbat frames plus
+   "esc to interrupt" and "Thinking", `ask_re` carries "do you want",
+   "[y/N]", "allow this" and friends (`scripts/.pane-render:226,232`), and
+   no detection script or the Rust board contains ⏺, ❯ or "Esc to cancel"
+   at all. A prompt whose wording the list misses reads idle here and Input
+   in recon. Where it lands: the same two regexes gain the structural
+   checks (a line-initial digit after ❯, the cancel string), pinned in
+   `test/cases/pane.t.sh` and mirrored in the Rust half; it is the
+   phrase-list end of the spectrum fleet entry 10 above proposes editable
+   rules for. Cost: small. Recommendation: later — cheap, but it only pays
+   when the current list actually misses a prompt, and none has been
+   reported. **Open** — not implemented.
+
+3. **Tags: user-defined key:value metadata per session.** recon's
+   `launch --tag role:reviewer` writes `RECON_TAGS` into the tmux session
+   environment at creation (`src/tmux.rs:49`), reads it back per session
+   (`src/session.rs:947`), and `recon json --tag` filters to the sessions
+   matching every tag (`src/app.rs:428`) — a scriptable way to address a
+   subset of the fleet ("answer every reviewer"). Nothing here carries user
+   metadata on a pane: the pane options that exist (`@tmfzf-parent`,
+   `@tmfzf-orchestrator`, written at `scripts/agent-hub.sh:152`) are
+   bookkeeping the hub itself reads. Where it lands:
+   `agent-hub.sh spawn --tag k:v` writing an `@tmfzf-tag` pane option —
+   options as data, the house pattern — plus a filter on `list` and
+   `state`; the orchestrator and workspace commands
+   (`scripts/agent-hub.sh:255,325`) are where a tag filter would earn its
+   keep, and paneboard entry 18's broadcast-to-marked needs exactly this
+   marking in durable form. Cost: small. Recommendation: later. **Open** —
+   not implemented.
+
+4. **Resuming from the transcript store, not just the revive cache.**
+   recon's resume picker (`src/history.rs:35`) scans
+   `~/.claude/projects/*/*.jsonl` — the source of truth — drops live
+   sessions, files older than seven days and zero-token files, reads each
+   survivor's last megabyte for its model, branch and token count
+   (`src/history.rs:325`), and resumes by session id in the original
+   conversation's cwd (`src/tmux.rs:79`, `claude --resume <id>` with the id
+   recorded in `RECON_RESUMED_FROM`). This repo's revive relaunches
+   recently closed agents from its own cache — `claude --continue` for
+   claude (`scripts/revive.sh:77`), the same for snapshot restores
+   (`scripts/agent-hub.sh:420`) — so a conversation that died before the
+   `pane-exited` hook could record it (a tmux server death records nothing)
+   or older than the cache's 50-line cap (`scripts/revive.sh:22`) is
+   resumable only by hand, with a remembered id. The gap is narrow — the
+   store scan is claude-only and a multi-agent version has no single store
+   to scan — but the source-of-truth framing and the per-session metadata
+   are the honest upgrade over a capped cache. Where it lands: a second
+   source in revive.sh's picker for claude conversations the cache never
+   recorded, labelled by age. Cost: medium. Recommendation: later — revive
+   covers the common case; this is the long tail. **Open** — not
+   implemented.
+
+5. **The tamagotchi view.** recon's `view` mode renders every agent as a
+   pixel-art creature — an egg for New, an animated happy blob for
+   Working, a pulsing orange blob for Input, a sleeping Zzz blob for Idle
+   (`src/view_ui.rs:25-186`), animated out of phase per session so the
+   creatures do not blink in lockstep (`src/view_ui.rs:310`) — grouped into
+   rooms per git repository: worktrees of one repo share a room via the
+   `--git-common-dir` canonical name, a monorepo sub-directory gets its own
+   room (`src/session.rs:582,628`; `src/view_ui.rs:258`, tests at `:795`
+   and `:818`), paginated four rooms at a time with zoom, and a per-agent
+   context bar under each creature (`src/view_ui.rs:328`). It is built for
+   a side monitor — glance and know who is working, sleeping or crying for
+   attention (docs/view-mode.md). This repo's board is text: live rows, the
+   segment, the tree — no visual mode and no room grouping; the grouping
+   data is fleet entry 8 above, open, and the creature rendering has no
+   counterpart in `rust/tmfzf-board`. Where it lands: a second view mode in
+   the Rust board over the snapshot it already parses — the sprites are a
+   static table and the state vocabulary exists — with the room grouping
+   shared with fleet entry 8 and the collision entry (paneboard 15). Cost:
+   large. Recommendation: later — decoration first, and the board's
+   audience has not asked for it; the room grouping underneath is worth
+   doing regardless. **Open** — not implemented.
+
+Skipped outright, with reasons: park and unpark (`src/park.rs` — every live
+session's id, tmux name and cwd written to one file, unpark resuming each
+with `claude --resume`) are snapshot/restore with an extra step: the layout
+snapshot and the relaunch of the recorded agents already exist
+(`scripts/agent-hub.sh:360,373`), and the restart-survival gap is zazencodes
+entry 2, open; `recon next` and the in-TUI `i`/Tab jump to the first Input
+agent (`src/app.rs:132`) are a working instance of the open fleet entry 3
+(urgency-ordered navigation), not a new gap; `recon json` (`src/app.rs:428`
+— the full session state as JSON, tags and room id included) is the same
+scriptable-observation surface as fleet entry 5, open, and its schema is
+reference material for it; the lsof open-fd link from a pane pid to its
+JSONL (`src/session.rs:896` — the authoritative process-to-transcript join,
+covering an in-app `/resume` that neither argv nor an environment variable
+records) and the `~/.claude/sessions/{PID}.json` join itself
+(`src/session.rs:465,1194`) are the implementation of zazencodes entry 1's
+open Claude session-file adapter, not a feature beside it, and this repo's
+process-tree walk already finds the panes more broadly than recon's
+command-name allowlist; the incremental JSONL parse keyed on the previous
+file size (`src/session.rs:706`) is already here as the transcript memo
+(`scripts/.pane-render:477`, size- and mtime-keyed); the canonical-repo-name
+and sub-project split (`src/session.rs:582,628`) are the reference
+implementation for fleet entry 8's grouping key; the two-field new-session
+form (`src/new_session.rs:15` — name and cwd, defaulted from the current
+directory) is `agent-hub.sh spawn <kind> <directory>`
+(`scripts/agent-hub.sh:137`) in this repo's fzf grain; the launch flags,
+the unique-name suffixing and the session-name sanitisation
+(`src/tmux.rs:25,144,188` — an allowlist plus a leading-dash strip against
+flag injection) fold into spawn, the sanitisation travelling with the open
+naming entry (wainmann 5); the configurable table columns (`src/config.rs`
+— TOML column order and widths, fail-fast validation,
+`config --available-columns`) have no surface here: the segment, the tree
+and the board layouts are fixed contracts and the picker geometry belongs
+to `.envs`, and a TOML config file would be a second mechanism fighting the
+`TMUX_FZF_*` environment knobs this repo documents; the New/egg state (zero
+tokens on an untouched session) is a state-model footnote — this repo's
+running/ask/done/stuck plus the done-to-ready timer (`TMUX_FZF_DONE_SECS`,
+`scripts/.pane-render:507`) cover the same ground without a transcript
+read; the per-session animation phase offset and the input-first room
+sorting (`src/view_ui.rs:310,723`) are view chrome that travels with entry
+5, not features of their own; and the live e2e suite
+(`tests/e2e_states.sh` — real tmux sessions against real claude, ~2 minutes,
+jq required) is a testing approach, not a feature: this repo's
+fixture-driven `test/cases/*.t.sh` cases pin the render contracts without a
+running agent.
