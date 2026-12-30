@@ -1046,6 +1046,15 @@ struct Snapshot {
     /// pane ids whose running state came from the native process check: the
     /// status segment counts agent panes only, so they are skipped there
     nbusy: Vec<String>,
+    /// pane ids of the snoozed sessions' panes: the status segment drops
+    /// them from every count — the session is muted (P0-6)
+    snoozed: Vec<String>,
+    /// the sessions inside their snooze window: the notification check
+    /// point silences their transitions
+    snooze_sessions: Vec<String>,
+    /// (pane id, real state) per pane that carries a state — the pre-pin
+    /// state the notification diff reads
+    notify_states: Vec<(String, String)>,
 }
 
 fn print_snapshot() -> io::Result<()> {
@@ -1232,6 +1241,15 @@ fn build_snapshot() -> io::Result<Snapshot> {
     }
     let tas_now = now_epoch();
     let dsecs = done_secs();
+    // Per-session snooze (P0-6): one read of snoozes.json per snapshot.
+    // The active sessions pin their panes to parked below and drop out of
+    // the segment counts; the pin rule is the bash half's, one rule in two
+    // languages. Expired entries never get this far — snooze_active drops
+    // them, and the next bash-side write prunes them from the file.
+    let snooze_active_entries = snooze_active(tas_now);
+    let snooze_sessions: std::collections::HashSet<String> =
+        snooze_active_entries.iter().map(|(s, _)| s.clone()).collect();
+    let mut snoozed_pids: Vec<String> = Vec::new();
     // the render cache (markers, git badges): needed by the state loop for
     // the tmux < 3.8 finish marker below
     let cache_dir = std::env::var("TMUX_FZF_PANE_CACHE")
@@ -1242,6 +1260,9 @@ fn build_snapshot() -> io::Result<Snapshot> {
             std::env::temp_dir().join(format!("tmux-fzf-snap-cache.{}", std::process::id()))
         });
     let mut pane_statuses: Vec<String> = Vec::new();
+    // the pre-pin states for the notification diff: a snoozed pane's real
+    // state, so its transitions are judged against what it really is
+    let mut pane_statuses_real: Vec<String> = Vec::new();
     let mut pane_details: Vec<String> = Vec::new();
     // the pane ids whose running state came from the native process check:
     // the agents contract stays agent-only and skips them
@@ -1662,6 +1683,30 @@ fn build_snapshot() -> io::Result<Snapshot> {
                 nbusy.push(pid.clone());
             }
         }
+        // Per-session snooze (P0-6): a session inside its snooze window is
+        // muted — every pane that carries a state (agent or native busy)
+        // reads parked with no published detail; plain prompt shells stay
+        // stateless, dead panes stay dead, and an already-parked pane stays
+        // parked. The pre-pin state rides along for the notification diff,
+        // which judges what the pane really is, not what the snooze made
+        // it look — so a transition during the snooze is recorded and does
+        // not re-fire when the snooze ends.
+        let real_state = state.clone();
+        if !state.is_empty()
+            && state != "parked"
+            && state != "dead"
+            && snooze_sessions.contains(sess.as_str())
+        {
+            state = "parked".into();
+            snoozed_pids.push(pid.clone());
+            // the pin publishes no detail: the published lines of this
+            // pane are dropped again
+            let head = format!("{pid}{sep}");
+            pane_details.retain(|d| !d.starts_with(&head));
+        }
+        if !real_state.is_empty() {
+            pane_statuses_real.push(format!("{pid}{sep}{real_state}"));
+        }
         if !state.is_empty() {
             pane_statuses.push(format!("{pid}{sep}{state}"));
         }
@@ -1802,6 +1847,8 @@ fn build_snapshot() -> io::Result<Snapshot> {
         ("DETAIL", &pane_details),
         ("GIT", &git_badges),
         ("NBUSY", &nbusy),
+        ("SNOOZE", &snoozed_pids),
+        ("RSTATUS", &pane_statuses_real),
     ] {
         if items.is_empty() {
             continue;
@@ -1834,6 +1881,15 @@ fn build_snapshot() -> io::Result<Snapshot> {
         details,
         sessions,
         nbusy,
+        snoozed: snoozed_pids,
+        snooze_sessions: snooze_sessions.iter().cloned().collect(),
+        notify_states: pane_statuses_real
+            .iter()
+            .filter_map(|s| {
+                let p = s.find(sep)?;
+                Some((s[..p].to_string(), s[p + sep.len_utf8()..].to_string()))
+            })
+            .collect(),
     })
 }
 
@@ -2492,9 +2548,14 @@ fn print_segment() -> io::Result<()> {
     let snap = build_snapshot()?;
     let nbusy: std::collections::HashSet<&str> =
         snap.nbusy.iter().map(String::as_str).collect();
+    // snoozed sessions are muted (P0-6): their panes drop out of every
+    // count — the parked one included, because a parked agent still counts
+    // while a snoozed session asked to be left alone
+    let snoozed: std::collections::HashSet<&str> =
+        snap.snoozed.iter().map(String::as_str).collect();
     let mut n: [usize; 8] = [0; 8];
     for (pid, st) in &snap.statuses {
-        if nbusy.contains(pid.as_str()) {
+        if nbusy.contains(pid.as_str()) || snoozed.contains(pid.as_str()) {
             continue;
         }
         match st.as_str() {
@@ -2564,6 +2625,94 @@ fn print_segment() -> io::Result<()> {
     Ok(())
 }
 
+// ------------------------------------------------------------- per-session snooze
+//
+// P0-6: ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/snoozes.json holds one JSON
+// object {"<session>": <expiry-epoch-seconds>, …}. While a session is
+// inside its snooze window every pane that carries a state reads parked
+// (the pin build_snapshot applies), the segment drops the session from
+// all counts, and its transitions fire no notification. The parser is the
+// character-level walk the awk scanner uses: keys with backslash escapes
+// resolved, the digit run after the colon as the value. Expired entries
+// are ignored by every reader and pruned on the next bash-side write.
+
+fn snooze_file() -> std::path::PathBuf {
+    cache_home().join("tmux-fzf").join("snoozes.json")
+}
+
+/// Every entry of the snooze JSON as (session, expiry) pairs. Malformed
+/// entries drop out; the time filter is the caller's (snooze_active_from).
+fn snooze_scan(text: &str) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let s: Vec<char> = text.chars().collect();
+    let n = s.len();
+    let mut i = 0;
+    while i < n {
+        if s[i] != '"' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut key = String::new();
+        while i < n {
+            let c = s[i];
+            if c == '\\' {
+                let nc = if i + 1 < n { s[i + 1] } else { '\0' };
+                match nc {
+                    'n' => key.push('\n'),
+                    't' => key.push('\t'),
+                    _ => {
+                        if nc != '\0' {
+                            key.push(nc);
+                        }
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                i += 1;
+                break;
+            }
+            key.push(c);
+            i += 1;
+        }
+        // the colon, then the digit run: the expiry
+        while i < n && s[i] != ':' {
+            i += 1;
+        }
+        i += 1;
+        while i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+            i += 1;
+        }
+        let mut num = String::new();
+        while i < n && s[i].is_ascii_digit() {
+            num.push(s[i]);
+            i += 1;
+        }
+        if !key.is_empty() && !num.is_empty() {
+            if let Ok(e) = num.parse::<u64>() {
+                out.push((key, e));
+            }
+        }
+    }
+    out
+}
+
+/// The active snooze entries of one file: expiry strictly in the future.
+/// A missing or unreadable file is an empty set.
+fn snooze_active_from(path: &std::path::Path, now: u64) -> Vec<(String, u64)> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    snooze_scan(&text)
+        .into_iter()
+        .filter(|(_, e)| *e > now)
+        .collect()
+}
+
+fn snooze_active(now: u64) -> Vec<(String, u64)> {
+    snooze_active_from(&snooze_file(), now)
+}
+
 // ---------------------------------------------------- transition notifications
 //
 // Opt-in (TMUX_FZF_NOTIFY=1) transition push: the status tick diffs every
@@ -2574,12 +2723,16 @@ fn print_segment() -> io::Result<()> {
 // (.pane-render notify_transitions) implements the same check on the same
 // cache file, so the two halves cannot disagree.
 
-/// The snooze check point, reserved for P0-6: when the per-session snooze
-/// cache lands, a pane inside its snooze window returns true here and its
-/// transitions stay silent, exactly like parked. No snooze exists yet, so
-/// every pane is loud; the call site keeps the shape.
-fn notify_snoozed(_pid: &str) -> bool {
-    false
+/// The snooze check point (P0-6): a pane whose session is inside its
+/// snooze window stays silent, exactly like parked — and the diff judges
+/// the pane's real state (notify_states), so a transition that happens
+/// during the snooze is recorded in the cache and does not re-fire when
+/// the snooze ends.
+fn notify_snoozed(snap: &Snapshot, pid: &str) -> bool {
+    match snap.sessions.get(pid) {
+        Some(sess) => snap.snooze_sessions.iter().any(|s| s == sess),
+        None => false,
+    }
 }
 
 /// Push one message to every configured channel. Each channel is optional:
@@ -2686,10 +2839,14 @@ fn notify_transitions(snap: &Snapshot) {
     }
     let mut new: Vec<(String, String)> = Vec::new();
     let mut msgs: Vec<String> = Vec::new();
-    for (pid, state) in &snap.statuses {
+    // the diff judges the pre-pin states (P0-6): a snoozed pane's
+    // transition is decided against what the pane really is, not against
+    // the parked it reads as — and its real state rides to the cache
+    // rewrite below, so leaving the snooze does not re-fire it
+    for (pid, state) in &snap.notify_states {
         new.push((pid.clone(), state.clone()));
         // a pane on a client screen stays silent, cache row and all
-        if focused.contains(pid.as_str()) || notify_snoozed(pid) {
+        if focused.contains(pid.as_str()) || notify_snoozed(snap, pid) {
             continue;
         }
         // first observation seeds the cache silently; an unchanged state
@@ -3855,6 +4012,49 @@ mod tests {
         // a bare ssh (or option-only) has no destination
         assert_eq!(ssh_destination("ssh"), None);
         assert_eq!(ssh_destination("ssh -v"), None);
+    }
+
+    #[test]
+    fn snooze_scan_reads_keys_values_and_escapes() {
+        // the canonical shape the bash writer emits
+        let doc = "{\n  \"dev\": 1735000000,\n  \"ops\": 1735001800\n}\n";
+        let pairs = snooze_scan(doc);
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0], ("dev".to_string(), 1735000000));
+        assert_eq!(pairs[1], ("ops".to_string(), 1735001800));
+        // escaped keys round-trip; an entry without digits drops out
+        let doc = "{\"a\\\"b\": 5, \"c\\\\d\": 6, \"e\": }";
+        let pairs = snooze_scan(doc);
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0], ("a\"b".to_string(), 5));
+        assert_eq!(pairs[1], ("c\\d".to_string(), 6));
+        // digits inside a key do not leak into the value
+        assert_eq!(snooze_scan("{\"dev2\": 42}"), vec![("dev2".to_string(), 42)]);
+        // whitespace layouts parse alike
+        assert_eq!(snooze_scan("{\"x\":7}"), vec![("x".to_string(), 7)]);
+        // an empty or absent document is an empty set
+        assert!(snooze_scan("").is_empty());
+        assert!(snooze_scan("{}").is_empty());
+    }
+
+    #[test]
+    fn snooze_active_keeps_only_the_future() {
+        let dir = std::env::temp_dir().join(format!("tmfzf-snooze-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("snoozes.json");
+        std::fs::write(
+            &path,
+            "{\n  \"past\": 999,\n  \"edge\": 1000,\n  \"future\": 1001\n}\n",
+        )
+        .ok();
+        let active = snooze_active_from(&path, 1000);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0], ("future".to_string(), 1001));
+        // a missing file is an empty set, not an error
+        let missing = dir.join("nope.json");
+        assert!(snooze_active_from(&missing, 0).is_empty());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]

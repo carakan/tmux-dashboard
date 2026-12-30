@@ -68,6 +68,14 @@ cmd_state() {
     ses=$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null) \
         || hub_die "no such pane: $pane"
     now=$(date +%s)
+    # Per-session snooze (P0-6): a pane of a snoozed session reads parked —
+    # the same pin the tree applies. The reader is .pane-render's, so the
+    # snoozes.json format has one source.
+    snooze_e=$("$CURRENT_DIR/.pane-render" snooze-expiry "$ses" 2>/dev/null) || snooze_e=""
+    if [ -n "$snooze_e" ]; then
+        printf 'parked\n'
+        return 0
+    fi
     # an unexpired parked file means parked, a wait file means wait
     f="$HOME/.cache/tmux-agent-status/parked/${ses}_${pane}.parked"
     if [ -f "$f" ] && [ "$(head -1 "$f" 2>/dev/null)" -gt "$now" ] 2>/dev/null; then

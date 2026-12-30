@@ -17,6 +17,22 @@
 #                                  dead excluded (navigation, agent-hub)
 #   .pane-render cycle [query]     advance the in-picker state filter one
 #                                  stop and print the filtered list
+#   .pane-render snooze <target> [duration]
+#                                  mute a session for a duration: with no
+#                                  duration the command toggles (a snoozed
+#                                  session wakes, any other snoozes for
+#                                  TMUX_FZF_SNOOZE_SECS, default 1800);
+#                                  the duration grammar is 30s, 45m, 2h,
+#                                  1d, compound 1h30m, or a bare number
+#                                  (minutes); wake or 0 clears. The snoozes
+#                                  live in snoozes.json next to the other
+#                                  caches and drop the session from the
+#                                  tree states, the segment counts and the
+#                                  notifications while it runs
+#   .pane-render snooze-expiry <session>
+#                                  print the active expiry epoch, nothing
+#                                  when the session is not snoozed
+#   .pane-render snoozes           list the active session<US>expiry pairs
 #
 # The query picks the SHAPE of the list, not only what it filters: an empty
 # query shows the tree (session ▸ window › pane, every pane with its live
@@ -678,21 +694,234 @@ resolve_styles() {
 resolve_styles
 
 # ---------------------------------------------------------------------------
+# Per-session snooze (P0-6): snoozes.json mutes a session for a duration.
+#
+# ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/snoozes.json holds one JSON object
+# {"<session>": <expiry-epoch-seconds>, …}. While a session is inside its
+# snooze window every pane that carries a state reads parked (the pin
+# compute_snapshot applies), the status segment drops the session from all
+# counts, and its transitions fire no notification — the session asked to
+# be left alone. A parked agent still counts in the segment and still
+# rings; a snoozed one does neither, which is the whole point. Expired
+# entries are ignored by every reader and pruned on the next write. The
+# file is parsed and built with the small awk scanner below — no jq, bash
+# 3.2 friendly — and every write goes through a temp file and a rename.
+# ---------------------------------------------------------------------------
+
+# snooze_scan [file] — every entry of snoozes.json as a "session<US>expiry"
+# line: a character-level awk walk reads keys with their backslash escapes
+# resolved (a\"b and a\\b round-trip) and the digit run after the colon as
+# the value. Malformed entries drop out; the time filter is the caller's
+# (snooze_active), so the CLI can rewrite from the full set.
+snooze_scan() {
+    awk -v us="$sep" '
+        { buf = buf $0 " " }
+        END {
+            s = buf
+            n = length(s)
+            i = 1
+            while (i <= n) {
+                c = substr(s, i, 1)
+                if (c != "\"") { i++; continue }
+                i++
+                key = ""
+                while (i <= n) {
+                    c = substr(s, i, 1)
+                    if (c == "\\") {
+                        nc = substr(s, i + 1, 1)
+                        if (nc == "n") key = key "\n"
+                        else if (nc == "t") key = key "\t"
+                        else key = key nc
+                        i += 2
+                        continue
+                    }
+                    if (c == "\"") { i++; break }
+                    key = key c
+                    i++
+                }
+                # the colon, then the digit run: the expiry
+                while (i <= n && substr(s, i, 1) != ":") i++
+                i++
+                while (i <= n) {
+                    c = substr(s, i, 1)
+                    if (c == " " || c == "\t" || c == "\r" || c == "\n") i++
+                    else break
+                }
+                num = ""
+                while (i <= n) {
+                    c = substr(s, i, 1)
+                    if (c >= "0" && c <= "9") { num = num c; i++ }
+                    else break
+                }
+                if (key != "" && num != "") print key us num
+            }
+        }' "$1"
+}
+
+# snooze_active [session] — the active entries of snoozes.json as
+# "session<US>expiry" lines (expiry strictly in the future); with a session
+# name, only that session's pair, empty when it is not snoozed. Expired
+# and malformed entries never leave the reader.
+snooze_active() {
+    local f="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/snoozes.json"
+    [ -f "$f" ] || return 0
+    snooze_scan "$f" | SNOOZE_SESS="${1:-}" SNOOZE_NOW="$(date +%s)" awk -v us="$sep" '
+        {
+            p = index($0, us)
+            if (p == 0) next
+            k = substr($0, 1, p - 1)
+            e = substr($0, p + length(us))
+            if (e !~ /^[0-9]+$/ || e + 0 <= ENVIRON["SNOOZE_NOW"]) next
+            if (ENVIRON["SNOOZE_SESS"] != "" && k != ENVIRON["SNOOZE_SESS"]) next
+            print k us e
+        }'
+}
+
+# snooze_write <file> <now> — rebuild snoozes.json atomically from the
+# "session<US>expiry" lines on stdin: entries expired at <now> or malformed
+# are pruned, keys are JSON-escaped, and the file goes down through a temp
+# file and a rename. An empty result is "{}".
+snooze_write() {
+    local f="$1" now="$2" tmp="$1.tmp"
+    {
+        awk -v us="$sep" -v now="$now" '
+            BEGIN { FS = us; cnt = 0 }
+            {
+                # the variable is not "exp": that is the awk builtin name
+                ex = $NF
+                if (ex !~ /^[0-9]+$/ || ex + 0 <= now) next
+                key = substr($0, 1, length($0) - length(ex) - 1)
+                if (key == "") next
+                gsub(/\\/, "\\\\", key)
+                gsub(/"/, "\\\"", key)
+                cnt++
+                body[cnt] = "  \"" key "\": " ex
+            }
+            END {
+                if (cnt == 0) { print "{}"; exit }
+                printf "{\n"
+                for (i = 1; i <= cnt; i++)
+                    printf "%s%s\n", body[i], (i < cnt ? "," : "")
+                printf "}\n"
+            }'
+    } > "$tmp" && mv -f "$tmp" "$f"
+}
+
+# snooze_duration_secs <duration> — the duration grammar into seconds:
+# "30s", "45m", "2h", "1d", compound "1h30m", or a bare number (minutes).
+# Anything else exits non-zero and prints nothing, so the caller can leave
+# the file untouched.
+snooze_duration_secs() {
+    local d="$1" total=0 rest mult
+    [ -n "$d" ] || return 1
+    if [[ "$d" =~ ^[0-9]+$ ]]; then
+        printf '%s' $(( d * 60 ))
+        return 0
+    fi
+    rest="$d"
+    while [ -n "$rest" ]; do
+        if [[ "$rest" =~ ^([0-9]+)([smhd])(.*)$ ]]; then
+            mult=1
+            case "${BASH_REMATCH[2]}" in
+                m) mult=60 ;; h) mult=3600 ;; d) mult=86400 ;;
+            esac
+            total=$(( total + ${BASH_REMATCH[1]} * mult ))
+            rest="${BASH_REMATCH[3]}"
+        else
+            return 1
+        fi
+    done
+    printf '%s' "$total"
+}
+
+# snooze_lookup <map> <session> — the expiry of a session in a snooze map
+# (snooze_active's output) and exit 0, or exit 1: a pure-bash linear walk,
+# because the per-pane check inside compute_snapshot must not fork.
+snooze_lookup() {
+    local line k
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        k="${line%%$sep*}"
+        if [ "$k" = "$2" ]; then
+            printf '%s' "${line#*$sep}"
+            return 0
+        fi
+    done <<< "$1"
+    return 1
+}
+
+# snooze_cli <session-or-target> [duration] — the z key and the CLI entry.
+# A pane target (%3, dev:2.2, dev:2) resolves to its session name through
+# tmux; anything else is a bare session name and is used as-is. With no
+# duration the command toggles: a snoozed session wakes, any other snoozes
+# for the default (TMUX_FZF_SNOOZE_SECS, 1800 s; a value <= 0 or
+# non-numeric falls back to 1800). A duration sets the expiry to now plus
+# it — "wake" or "0" clears. Invalid input exits 1 and leaves the file
+# untouched; every write prunes the expired entries.
+snooze_cli() {
+    local tgt="${1:-}" dur="${2:-}" sess f now expiry dflt secs
+    [ -n "$tgt" ] || { echo "usage: .pane-render snooze <session-or-target> [duration]" >&2; exit 1; }
+    case "$tgt" in
+        %* | *:*.* | *:[0-9])
+            sess="$(tmux display-message -p -t "$tgt" '#{session_name}' 2>/dev/null)" || sess=""
+            if [ -z "$sess" ]; then
+                echo "snooze: no such pane or session: $tgt" >&2
+                exit 1
+            fi
+            ;;
+        *) sess="$tgt" ;;
+    esac
+    f="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/snoozes.json"
+    now=$(date +%s)
+    if [ "$dur" = "wake" ]; then
+        expiry=0
+    elif [ -z "$dur" ]; then
+        if [ -n "$(snooze_active "$sess")" ]; then
+            expiry=0
+        else
+            dflt="${TMUX_FZF_SNOOZE_SECS:-1800}"
+            [[ "$dflt" =~ ^[0-9]+$ ]] && (( dflt > 0 )) || dflt=1800
+            expiry=$(( now + dflt ))
+        fi
+    else
+        secs="$(snooze_duration_secs "$dur")" || {
+            echo "snooze: invalid duration: $dur" >&2
+            exit 1
+        }
+        if [ "$secs" -le 0 ]; then expiry=0; else expiry=$(( now + secs )); fi
+    fi
+    mkdir -p "${f%/*}" 2>/dev/null
+    {
+        if [ -f "$f" ]; then
+            snooze_scan "$f" | SNOOZE_DROP="$sess" awk -v us="$sep" '
+                {
+                    p = index($0, us)
+                    if (p > 0 && substr($0, 1, p - 1) == ENVIRON["SNOOZE_DROP"]) next
+                    print
+                }'
+        fi
+        [ "$expiry" -gt 0 ] && printf '%s%s%s\n' "$sess" "$sep" "$expiry"
+    } | snooze_write "$f" "$now"
+}
+
+# ---------------------------------------------------------------------------
 # Snapshot: the panes, their agents and their states.
 # ---------------------------------------------------------------------------
 
 bin="$CURRENT_DIR/../rust/tmfzf-board/target/release/tmfzf-board"
 
 # The rust snapshot fills the same globals compute_snapshot would: labeled
-# blocks (CUR/LAST/EXCL/MRU/PS single lines, then PANES/AGENTS/STATUS/GIT
-# blocks) parsed back into the shell. One failure anywhere falls through to
-# the bash body below, and TMUX_FZF_NO_RUST=1 skips it entirely.
+# blocks (CUR/LAST/EXCL/MRU/PS single lines, then PANES/AGENTS/STATUS/
+# DETAIL/GIT/NBUSY/SNOOZE/RSTATUS blocks) parsed back into the shell. One
+# failure anywhere falls through to the bash body below, and
+# TMUX_FZF_NO_RUST=1 skips it entirely.
 snapshot_rust() {
     local out line block=""
     out="$(TMUX_FZF_CLIENT_ARG="$TMUX_FZF_CLIENT_ARG" TMUX_FZF_PANE_CACHE="$cache_dir" \
         "$bin" snapshot 2>/dev/null)" || return 1
     [ -n "$out" ] || return 1
     panes_raw=""; agent_names=""; pane_statuses=""; pane_details=""; git_badges=""; nbusy=""
+    snooze_pids=""; pane_statuses_real=""
     block=""
     while IFS= read -r line; do
         case "$line" in
@@ -702,6 +931,8 @@ snapshot_rust() {
             DETAIL) block=details ;;
             GIT) block=git ;;
             NBUSY) block=nbusy ;;
+            SNOOZE) block=snooze ;;
+            RSTATUS) block=rstatus ;;
             CUR\ *) current_pane="${line#CUR }" ;;
             LAST\ *) tmux_last="${line#LAST }" ;;
             EXCL\ *) excl_current="${line#EXCL }" ;;
@@ -717,6 +948,12 @@ snapshot_rust() {
                     # the nbusy block is a list of pane ids, one per line:
                     # the agents contract reads it space-separated
                     nbusy) nbusy+=" ${line}" ;;
+                    # the snooze block is the same shape: the pane ids the
+                    # status segment must drop from every count (P0-6)
+                    snooze) snooze_pids+=" ${line}" ;;
+                    # the pre-pin states for the notification diff, one
+                    # "pane<US>state" row per pane that carries a state
+                    rstatus) pane_statuses_real+="${line}"$'\n' ;;
                 esac
                 ;;
         esac
@@ -730,13 +967,16 @@ snapshot_rust() {
     pane_statuses="${pane_statuses%$'\n'}"
     pane_details="${pane_details%$'\n'}"
     git_badges="${git_badges%$'\n'}"
-    export agent_names pane_statuses pane_details git_badges nbusy
+    pane_statuses_real="${pane_statuses_real%$'\n'}"
+    export agent_names pane_statuses pane_details git_badges nbusy \
+        snooze_pids pane_statuses_real
     return 0
 }
 
 compute_snapshot() {
     local tas_dir tas_now agent_re agent_roots gpath gnow gbr gdirty gcache gout gt fresh
     local cap_cf cap_prev capl ci git_cachedir git_all git_stale entry capline gtline busy_tok
+    local snooze_real
     local -a capl gt
     if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ] && snapshot_rust; then
         return 0
@@ -994,6 +1234,15 @@ compute_snapshot() {
     # pane, written by the busy branch below): same cache root, same reason
     mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap" 2>/dev/null
     tas_now=$(date +%s)
+    # Per-session snooze (P0-6): one reader pass loads the active entries
+    # into a plain string map — bash 3.2 carries no associative arrays —
+    # and the per-pane pin below is a pure lookup, so a snoozed server
+    # costs one reader per refresh, never one per pane. The pin rule and
+    # the rust half (build_snapshot) are one rule in two languages.
+    snooze_pids=""
+    pane_statuses_real=""
+    snooze_map=""
+    snooze_map="$(snooze_active)"
     # The state resolution runs per pane on every refresh (every 2s and on
     # every keystroke that recomputes), so the file reads are $(< file)
     # builtins and the busy check is a bash regex — the tmux capture below is
@@ -1247,6 +1496,25 @@ compute_snapshot() {
                     ;;
             esac
         fi
+        # Per-session snooze (P0-6): a session inside its snooze window is
+        # muted — every pane that carries a state (agent or native busy)
+        # reads parked with no published detail; plain prompt shells stay
+        # stateless, dead panes stay dead, and an already-parked pane stays
+        # parked. The snoozed pane ids ride to the status segment as the
+        # exclusion list (the contract nbusy carries), and the pre-pin state
+        # rides along in pane_statuses_real for the notification diff, which
+        # judges what the pane really is, not what the snooze made it look —
+        # so a transition during the snooze is recorded and does not re-fire
+        # when the snooze ends.
+        snooze_real="$state"
+        if [ -n "$snooze_map" ] && [ -n "$state" ] \
+            && [ "$state" != "parked" ] && [ "$state" != "dead" ] \
+            && snooze_lookup "$snooze_map" "$_psess" >/dev/null; then
+            state=parked
+            pub_detail=""
+            snooze_pids+=" ${pid}"
+        fi
+        [ -n "$snooze_real" ] && pane_statuses_real+="${pid}${sep}${snooze_real}"$'\n'
         [ -n "$state" ] && pane_statuses+="${pid}${sep}${state}"$'\n'
         # the published detail rides next to its state, cut to the display
         # width so a long question or reply cannot stretch a row
@@ -1255,7 +1523,7 @@ compute_snapshot() {
             pane_details+="${pid}${sep}${pub_detail}"$'\n'
         fi
     done <<< "$panes_raw"
-    export pane_details nbusy
+    export pane_details nbusy snooze_pids pane_statuses_real
 
     # Git context per pane directory for the row badge — one cached
     # "git status -b --untracked-files=no" per distinct directory, so a
@@ -1689,12 +1957,18 @@ render_status() {
             # stays agent-only
             nnb = split(ENVIRON["nbusy"], NB, " ")
             for (inb = 1; inb <= nnb; inb++) if (NB[inb] != "") nbset[NB[inb]] = 1
+            # snoozed sessions are muted (P0-6): their panes drop out of
+            # every count — the parked one included, because a parked agent
+            # still counts while a snoozed session asked to be left alone
+            nsz = split(ENVIRON["snooze_pids"], SZ, " ")
+            for (isz = 1; isz <= nsz; isz++) if (SZ[isz] != "") szset[SZ[isz]] = 1
         }
         {
             p = index($0, sep)
             if (p == 0) next
             pid = substr($0, 1, p - 1)
             if (pid in nbset) next
+            if (pid in szset) next
             state = substr($0, p + 1)
             if (state == "running") cr++
             else if (state == "stuck") cs++
@@ -1743,12 +2017,14 @@ render_status() {
 # file, so the two halves cannot disagree.
 # ---------------------------------------------------------------------------
 
-# notify_snoozed <pane_id> — the snooze check point, reserved for P0-6: when
-# the per-session snooze cache lands, this returns 0 for a pane inside its
-# snooze window and its transitions stay silent, exactly like parked. No
-# snooze exists yet, so every pane is loud; the call site keeps the shape.
+# notify_snoozed <session> — the snooze check point (P0-6): 0 when the
+# session is inside its snooze window and its transitions stay silent,
+# exactly like parked. The diff judges the pane's real state
+# (pane_statuses_real), and the real state still rides to the cache
+# rewrite, so a transition that happens during the snooze is recorded and
+# does not re-fire when the snooze ends.
 notify_snoozed() {
-    return 1
+    [ -n "$(snooze_active "$1")" ]
 }
 
 # notify_fire <message> — push one message to every configured channel.
@@ -1831,12 +2107,15 @@ notify_transitions() {
     # One awk pass reads the cache, the focused list and the blocks:
     # N<TAB>pid<TAB>message per notification, C<TAB>pid<TAB>state per cache
     # row — the pruned cache holds exactly the panes the snapshot lists.
-    local out line npid nmsg newc nlist
+    local out line npid nsess nmsg newc nlist rest
     out="$(
         {
             printf 'S\n%s\n' "$sin"
             printf 'D\n%s\n' "$din"
-            printf 'P\n%s\n' "$pane_statuses"
+            # the diff judges the pre-pin states: a snoozed pane's transition
+            # is decided against what the pane really is, not against the
+            # parked it reads as (P0-6)
+            printf 'P\n%s\n' "$pane_statuses_real"
             printf 'F\n%s\n' "$focused"
         } | awk -v sep="$sep" -v cache="$cache_file" '
             BEGIN {
@@ -1876,7 +2155,9 @@ notify_transitions() {
                 label = (state == "ask") ? "needs you" : "stuck"
                 msg = label " in " sess[pid] ": " label
                 if (det[pid] != "") msg = msg " \342\200\224 " det[pid]
-                printf "N\t%s\t%s\n", pid, msg
+                # the transition names its session: the snooze check point
+                # reads it (P0-6)
+                printf "N\t%s\t%s\t%s\n", pid, sess[pid], msg
             }
             END {
                 for (pid in new) printf "C\t%s\t%s\n", pid, new[pid]
@@ -1888,12 +2169,16 @@ notify_transitions() {
         case "$line" in
             C"$tab"*) newc+="${line#C$tab}"$'\n' ;;
             N"$tab"*)
-                npid="${line#N$tab}"
-                nmsg="${npid#*$tab}"
-                npid="${npid%%$tab*}"
-                # the snooze check point (P0-6): a snoozed pane stays
-                # silent; no snooze exists yet, so this never fires today
-                notify_snoozed "$npid" || nlist+="${nmsg}"$'\n'
+                rest="${line#N$tab}"
+                npid="${rest%%$tab*}"
+                rest="${rest#*$tab}"
+                nsess="${rest%%$tab*}"
+                nmsg="${rest#*$tab}"
+                # the snooze check point (P0-6): a transition inside a
+                # snoozed session stays silent — and its real state still
+                # rides to the cache rewrite above, so leaving the snooze
+                # does not re-fire the transition
+                notify_snoozed "$nsess" || nlist+="${nmsg}"$'\n'
                 ;;
         esac
     done <<< "$out"
@@ -1961,8 +2246,12 @@ render_header() {
         printf 'Select target pane.\n'
     fi
     [[ -n "$legend" ]] && printf '%s\n' "$legend"
-    [[ "$action" == "switch" ]] \
-        && printf '\033[2mctrl-x: filter by agent state (%s)\033[0m\n' "$flt"
+    if [[ "$action" == "switch" ]]; then
+        printf '\033[2mctrl-x: filter by agent state (%s)\033[0m\n' "$flt"
+        # the snooze hint is static: the key mutes the session of whatever
+        # row the cursor is on, whether or not one is snoozed right now
+        printf '\033[2mz: snooze session\033[0m\n'
+    fi
     printf '\033[2malt-v: fullscreen preview\033[0m'
 }
 
@@ -2153,6 +2442,21 @@ case "$mode" in
                 }
             }'
         ;;
+    snooze)
+        # .pane-render snooze <session-or-target> [duration] — the z key
+        # and the CLI entry: toggle or set the session's snooze
+        snooze_cli "${2:-}" "${3:-}"
+        ;;
+    snooze-expiry)
+        # the active expiry epoch of one session, nothing when it is not
+        # snoozed (exit 0 either way)
+        snooze_e="$(snooze_active "${2:-}")"
+        [ -n "$snooze_e" ] && printf '%s\n' "${snooze_e#*$sep}"
+        ;;
+    snoozes)
+        # the active snoozes as "session<US>expiry" lines
+        snooze_active
+        ;;
     cycle)
         # advance the in-picker state filter one stop and re-render: the
         # filter lives in the picker's cache dir, so it survives the reload
@@ -2192,8 +2496,8 @@ case "$mode" in
         render_cached
         ;;
     *)
-        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query] | header [switch|join]" >&2
+        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query] | header [switch|join] | snooze <session-or-target> [duration] | snooze-expiry <session> | snoozes" >&2
         exit 1
         ;;
 esac
-[[ -n "$ps_tmp" ]] && rm -f "$ps_tmp"
+if [[ -n "$ps_tmp" ]]; then rm -f "$ps_tmp"; fi

@@ -151,6 +151,14 @@ else
             # already rendered, then the header is rebuilt from the updated
             # legend and filter — no action reads state a later one writes.
             binds+=(--bind "ctrl-x:execute-silent($render_cmd cycle {q})+reload($render_cmd auto {q})+transform-header($render_cmd header $action)")
+            # z mutes the session of the row under the cursor: the toggle
+            # runs silently, then the list and the header are rebuilt from
+            # the new state — the same execute-silent+reload+transform-header
+            # shape ctrl-x uses. {1} is the row's pane target (the session
+            # and window rows carry a pane target too); the renderer resolves
+            # it to its session — %3 and dev:2.2 go through tmux, a bare
+            # name is a session name used as-is.
+            binds+=(--bind "z:execute-silent($render_cmd snooze {1})+reload($render_cmd refresh {q})+transform-header($render_cmd header $action)")
             if (( have_timer )) && (( refresh_secs > 0 )); then
                 binds+=(--bind "every($refresh_secs):reload($render_cmd refresh {q})")
             fi

@@ -23,7 +23,7 @@ mru="$CURRENT_DIR/mru.sh"
 
 if [[ -z "$1" ]]; then
     ftr="$("$mru" footer session-action)"
-    action=$(printf "switch\nnew\nrename\ndetach\nkill\n[cancel]" |
+    action=$(printf "switch\nnew\nrename\ndetach\nkill\nsnooze\n[cancel]" |
         "$mru" suggest session-action |
         fzf --header 'Select an action.' ${ftr:+--footer="$ftr"})
 else
@@ -89,6 +89,13 @@ elif [[ "$action" == "detach" ]]; then
     echo "$target" | xargs -I{} tmux detach -s "{}"
 elif [[ "$action" == "kill" ]]; then
     echo "$target" | sort -r | xargs -I{} tmux kill-session -t "{}"
+elif [[ "$action" == "snooze" ]]; then
+    # the duration prompt pins the client like every other prompt here; an
+    # empty answer keeps the default snooze length (TMUX_FZF_SNOOZE_SECS),
+    # and "wake" clears — the renderer owns the grammar
+    tmux command-prompt $cp_client \
+        -p "Snooze $target for (30s 45m 2h 1h30m, empty=default, wake=clear): " \
+        "run-shell '$CURRENT_DIR/.pane-render snooze \"$target\" \"%%\"'"
 elif [[ "$action" == "rename" ]]; then
     tmux command-prompt $cp_client -I "$target" -p "New name: " \
         "rename-session -t '$target' '%%'"

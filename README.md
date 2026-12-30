@@ -241,6 +241,33 @@ Inside the switch picker, **`ctrl-x`** cycles the filter live through every stat
 
 The current pane is never a pick target — you cannot re-pick yourself — but its window still shows it **read-only** next to the window name: a green `●` with the pane's command and state (`2 dotfiles ● omp ⣽`), so you always see where you are and whether your agent is busy or done. When the current pane is the only pane in its window, the window line carries it inline instead (`1 SD-blog ─ claude ⣽ · ~/d/p/tmux-fzf`). With `TMUX_FZF_SWITCH_CURRENT=1` the pane becomes a normal row and the annotation disappears.
 
+### Per-session snooze
+
+Pressing **`z`** in the switch picker mutes the session of the row under the
+cursor (the header shows `z: snooze session`): every pane of that session that
+carries a state (an agent or a running native process) reads `⏸ parked`, the
+session drops out of the status-segment counts entirely, and its transitions
+fire no notification (see [Transition notifications](#transition-notifications-opt-in)).
+Pressing `z` again wakes it. The session picker has a `snooze` action too; an
+empty duration takes the default.
+
+Snoozes live in `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/snoozes.json` as
+`{ "<session>": <expiry-epoch-seconds> }`; expired entries are ignored and
+pruned on the next write. The shell side:
+
+```
+.pane-render snooze <session-or-target> [duration]   # bare = toggle; wake / 0 clears
+.pane-render snooze-expiry <session>                 # active expiry epoch, or empty
+.pane-render snoozes                                 # active session<US>expiry lines
+```
+
+`<session-or-target>` accepts a session name or any tmux pane target
+(`dev:2.2`, `%3`). Durations: `30s`, `45m`, `2h`, `1d`, compound `1h30m`, or a
+bare number of minutes; the default (toggle without a duration) is
+`TMUX_FZF_SNOOZE_SECS` (1800 = 30 minutes). Snoozed panes still show in the
+`parked` state filter like any parked pane; the status segment and
+notifications stay silent until the deadline passes.
+
 ## MRU pane ordering
 
 The tree is ordered by **hierarchical MRU**: the most recently used pane pulls its window to the top of its session and its session to the top of the list; inside a group, index order rules. The list reads like Alt-Tab at every level.
@@ -315,7 +342,7 @@ dead network never freezes the status line:
 The diff, the cache and the message are implemented twice — once in
 `scripts/.pane-render` and once in the Rust board's `segment` — on the same
 file, and the test suite pins the two halves byte-identical. Per-session
-snooze will silence snoozed panes through the same check point.
+snooze silences snoozed panes through the same check point.
 
 ## Fzf Behavior
 
@@ -697,6 +724,7 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_COLOR_<STATE>` | bold color per state | A state's color: an ANSI/256 code (`33`) or `#RRGGBB`. The `ask` blink variant is derived by swapping bold for dim, so a re-skinned state keeps pulsing. `native` (`TMUX_FZF_COLOR_NATIVE`, default `34` blue) colors the native process glyph and its session counts. |
 | `TMUX_FZF_STUCK_SECS` | `600` | Seconds the agent's process tree may burn no CPU while its spinner keeps rotating, before the pane reads `⚠` stuck. `0` demotes on the second render; the two samples live in a cache, not a daemon. |
 | `TMUX_FZF_SEND_FORCE` | *(unset)* | `1` lets `agent-hub.sh send` type into a pane whose contract state is `ask`, `stuck` or `running` — without it those states refuse the send. The gate re-runs immediately before the write, so a pane that died in between still refuses. |
+| `TMUX_FZF_SNOOZE_SECS` | `1800` | Default snooze duration in seconds for a bare `z` / `.pane-render snooze` (30 minutes). A non-numeric or non-positive value falls back to `1800`. Explicit durations (`45m`, `2h`, …) override it. |
 | `TMUX_FZF_NOTIFY` | *(unset)* | `1` turns on transition notifications: the status tick diffs the snapshot it already computes against the notify-state cache and pushes every transition into `needs you` (ask) or `stuck` to the desktop and phone channels (see [Transition notifications](#transition-notifications-opt-in)). Any other value is off. |
 | `TMUX_FZF_NTFY_TOPIC` | *(unset)* | ntfy topic for phone push: with `TMUX_FZF_NOTIFY=1`, transitions post to `https://ntfy.sh/<topic>` through `curl` (see [Transition notifications](#transition-notifications-opt-in)). |
 | `TMUX_FZF_TELEGRAM_TOKEN` | *(unset)* | Telegram bot token for phone push; together with `TMUX_FZF_TELEGRAM_CHAT` it posts transitions through the bot's `sendMessage` (see [Transition notifications](#transition-notifications-opt-in)). |
