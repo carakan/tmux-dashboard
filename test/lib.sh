@@ -33,7 +33,8 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           STUB_FZF_PICK_GREP STUB_FZF_PICK1 STUB_FZF_PICK2 STUB_FZF_VERSION \
           STUB_DM_DEFAULT STUB_LIST_WINDOWS STUB_DEAD_PANES STUB_ALIVE_SESSIONS \
           STUB_FZF_ANSWERS \
-          STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_SESSION_NAME \
+          STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_PANE_PATH_4 \
+          STUB_SESSION_NAME \
           STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH STUB_LAST_OUT \
           STUB_LAST_OUT_0 STUB_LAST_OUT_1 STUB_LAST_OUT_2 STUB_LAST_OUT_3 \
           STUB_LAST_OUT_4 STUB_LAST_OUT_5 TMUX_FZF_DONE_SECS \
@@ -141,7 +142,9 @@ case "\$1" in
           row '%2' 'dev:2.2' 'dev' '2' 'w2' 'htop' '0' "htop · \$HOME/dev/authservice [80x24]" "\$HOME/dev/authservice" '5013' '' '' "\$(last_out 2 0)"
           row '%3' 'dev:2.3' 'dev' '3' 'w3' 'claude' '0' 'claude · ~/w3 [80x24] ●' '~/w3' '5014' '' '' "\$(last_out 3 0)"
           row '%5' 'ops:0.1' 'ops' '0' 'w0' 'node' '0' 'claude · ~/ops-wt [80x24] 󰩨' '~/ops-wt' '5015' '' '' "\$(last_out 5 0)"
-          row '%4' 'ops:0.0' 'ops' '0' 'w0' 'claude' '0' 'claude · ~/ops [80x24]' '~/ops' '5016' '' '' "\$(last_out 4 "\$now")"
+          # %4's path (field 9) is overridable with STUB_PANE_PATH_4 — the
+          # omp adapter cases move it to exercise the session-dir lookup
+          row '%4' 'ops:0.0' 'ops' '0' 'w0' 'claude' '0' 'claude · ~/ops [80x24]' "\${STUB_PANE_PATH_4:-~/ops}" '5016' '' '' "\$(last_out 4 "\$now")"
       fi ;;
   capture-pane)
       # Additive search fixture: STUB_PANES_DIR holds per-pane fixture files

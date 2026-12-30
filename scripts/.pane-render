@@ -288,17 +288,60 @@ status_fresh() { # status_fresh <file> — true while the file's mtime is recent
 # ---------------------------------------------------------------------------
 omp_sessions="${OMP_SESSION_DIR:-$HOME/.omp/agent/sessions}"
 
+# omp_has_jsonl <dir> — the directory holds a session transcript
+omp_has_jsonl() { # omp_has_jsonl <dir>
+    local f
+    for f in "$1"/*.jsonl; do [[ -e "$f" ]] && return 0; done
+    return 1
+}
+
 # omp_transcript <pane-path> — the newest session transcript of the pane's
-# directory, or nothing. The session directory is the path with its slashes
-# turned into dashes (the fallback for a path under $HOME is the dash-
-# prefixed remainder); the newest *.jsonl is the live session — the same
-# discovery the task replay in agent-tasks.sh uses.
+# directory, or nothing. The session directory is the first candidate that
+# exists and holds a *.jsonl, in the order omp names them: the legacy direct
+# form (the path with every slash turned into a dash), the home form (a dash
+# plus the path relative to $HOME with slashes turned into dashes), and the
+# absolute form (double dashes around the absolute path with its leading
+# slash removed and every slash turned into a dash) — tried as given and
+# symlink-resolved alike, so a pane in /tmp finds --private-tmp--. The
+# newest *.jsonl of that directory is the live session — the same discovery
+# the task replay in agent-tasks.sh uses.
 omp_transcript() { # omp_transcript <path>
-    local path="$1" dir newest
+    local path="$1" dir cand rel newest
     [[ -d "$omp_sessions" ]] || return 1
-    dir="${omp_sessions}/${path//\//-}"
-    [[ -d "$dir" ]] || dir="${omp_sessions}/-${path#"$HOME"/}"
-    [[ -d "$dir" ]] || return 1
+    dir=""
+    # the legacy direct form: the path with every slash turned into a dash
+    cand="${omp_sessions}/${path//\//-}"
+    if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+        dir="$cand"
+    fi
+    # the home form: a dash plus the home-relative path
+    if [[ -z "$dir" && "$path" == "$HOME"/* ]]; then
+        rel="${path#"$HOME"/}"
+        cand="${omp_sessions}/-${rel//\//-}"
+        if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+            dir="$cand"
+        fi
+    fi
+    # the absolute form: double dashes around the path without its leading
+    # slash — as given, then with the symlinks resolved (/tmp is
+    # /private/tmp on macOS)
+    if [[ -z "$dir" && "$path" == /* ]]; then
+        rel="${path#/}"
+        cand="${omp_sessions}/--${rel//\//-}--"
+        if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+            dir="$cand"
+        else
+            rel="$(cd -P -- "$path" 2>/dev/null && pwd)"
+            if [[ -n "$rel" && "$rel" != "$path" ]]; then
+                rel="${rel#/}"
+                cand="${omp_sessions}/--${rel//\//-}--"
+                if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+                    dir="$cand"
+                fi
+            fi
+        fi
+    fi
+    [[ -n "$dir" ]] || return 1
     newest="$(ls -t "$dir"/*.jsonl 2>/dev/null | head -1)"
     [[ -n "$newest" ]] || return 1
     printf '%s\n' "$newest"
@@ -330,6 +373,10 @@ omp_derive() { # omp_derive <jsonl>
                     if (t != "") last_text = t
                 }
                 saw_asst = 1
+                # an assistant message answers the user message that opened
+                # the turn before it: the turn is closed, so a transcript
+                # that ends on an assistant stop reads done, not working
+                user_after = 0
             }
             # a user message after the last assistant message opens a new
             # turn: the agent owes a response, so the pane reads working
@@ -427,8 +474,8 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
         cm=""; st=""; d=""
         { IFS= read -r cm; IFS= read -r st; IFS= read -r d; } < "$cf" 2>/dev/null
         # the key carries the derive version: a memo written before the
-        # progress bar must not serve a detail without it
-        if [[ "$cm" == "v2 $tm $sz" && -n "$st" ]]; then
+        # turn-close fix must not serve the stale state it cached
+        if [[ "$cm" == "v3 $tm $sz" && -n "$st" ]]; then
             printf '%s\n' "$st$sep$d"
             return 0
         fi
@@ -437,7 +484,7 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
     [[ -n "$out" ]] || return 1
     st="${out%%$sep*}"; d="${out#*$sep}"
     mkdir -p "${cf%/*}" 2>/dev/null
-    printf '%s\n%s\n%s\n' "v2 $tm $sz" "$st" "$d" > "$cf.tmp" 2>/dev/null \
+    printf '%s\n%s\n%s\n' "v3 $tm $sz" "$st" "$d" > "$cf.tmp" 2>/dev/null \
         && mv -f "$cf.tmp" "$cf" 2>/dev/null
     printf '%s\n' "$out"
 }

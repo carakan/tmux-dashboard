@@ -149,9 +149,44 @@ assert_contains "a new user message reopens the turn" "omp $RUN" "$line"
 assert_eq "the reopened turn keeps the doing task and the plan progress" \
     "working${sep}▱▱▱▱ 0/2 Wire the adapter" "$(sidecar4)"
 
+# --- the reopened turn closes: user first, toolUse, then an assistant stop --
+# the user message above opened the turn; the assistant messages below answer
+# it, and the stop that ends them closes it — the state derives from the last
+# assistant message, not from the user message that preceded it
+cat >> "$T" <<'JSONL'
+{"type":"message","id":"m8","timestamp":"2026-12-28T10:00:08.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"call_p1","name":"bash","arguments":{},"intent":"pushing"}]}}
+{"type":"message","id":"m9","timestamp":"2026-12-28T10:00:09.000Z","message":{"role":"toolResult","toolCallId":"call_p1","toolName":"bash","content":[{"type":"text","text":"ok"}]}}
+{"type":"message","id":"m10","timestamp":"2026-12-28T10:00:10.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"All done."}]}}
+JSONL
+out=$(render)
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "an assistant stop closes the reopened turn" "omp $DONE" "$line"
+assert_eq "the last assistant reply is the done detail" \
+    "done${sep}All done." "$(sidecar4)"
+assert_contains "the done detail renders on the board row" "All done." "$line"
+
+# --- a user message after the stop reopens it; the next stop closes it ------
+cat >> "$T" <<'JSONL'
+{"type":"message","id":"m11","timestamp":"2026-12-28T10:00:11.000Z","message":{"role":"user","content":[{"type":"text","text":"again"}]}}
+JSONL
+out=$(render)
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "a user message after a stop reopens the turn" "omp $RUN" "$line"
+cat >> "$T" <<'JSONL'
+{"type":"message","id":"m12","timestamp":"2026-12-28T10:00:12.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Done again."}]}}
+JSONL
+out=$(render)
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the next stop closes the reopened turn" "omp $DONE" "$line"
+assert_eq "the close of the second turn republishes its detail" \
+    "done${sep}Done again." "$(sidecar4)"
+
 # --- the two halves agree on the adapter's state ----------------------------
 bin="$REPO_ROOT/rust/tmfzf-board/target/release/tmfzf-board"
 if [ -x "$bin" ]; then
+    # %4's last_out defaults to "now" on every stub call: pin it, or the two
+    # calls straddle a second and snapdump field 13 differs
+    export STUB_LAST_OUT_4=$(( $(date +%s) - 30 ))
     # run the awk side first: it populates the git cache and the adapter's
     # memo; two live calls can straddle a state flip, so retry the pair
     for attempt in 1 2 3 4 5; do
@@ -159,6 +194,7 @@ if [ -x "$bin" ]; then
         b="$("$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
         [ "$a" = "$b" ] && break
     done
+    unset STUB_LAST_OUT_4
     assert_eq "snapshot parity rust vs awk on the adapter" "$a" "$b"
 fi
 
@@ -212,5 +248,70 @@ out=$(render)
 line=$(line_of "$out" 'ops:0.0')
 assert_contains "OMP_SESSION_DIR moves the adapter's search" "omp $DONE" "$line"
 unset OMP_SESSION_DIR
+
+# --- the session dir lookup: nested and absolute pane paths -----------------
+# the pane path knob (STUB_PANE_PATH_4, lib.sh) moves pane %4 off ~/ops: the
+# session dir is the first candidate that holds a transcript — the home form
+# for a path under $HOME, the double-dashed absolute form otherwise
+rm -f "$XDG_CACHE_HOME/tmux-fzf/omp/%4"
+export STUB_PANE_PATH_4="$HOME/deep/nested/dir"
+mkdir -p "$HOME/.omp/agent/sessions/-deep-nested-dir"
+cat > "$HOME/.omp/agent/sessions/-deep-nested-dir/t.jsonl" <<'JSONL'
+{"type":"message","id":"n1","timestamp":"2026-12-28T10:00:01.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"nested done"}]}}
+JSONL
+out=$(render)
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "a nested home path finds its session dir" "omp $DONE" "$line"
+assert_eq "the nested session dir publishes its transcript" \
+    "done${sep}nested done" "$(sidecar4)"
+# the two halves resolve the same session dir: %4's last_out defaults to
+# "now" on every stub call, so pin it or the two live calls straddle a
+# second and the snapdump field differs
+bin="$REPO_ROOT/rust/tmfzf-board/target/release/tmfzf-board"
+if [ -x "$bin" ]; then
+    export STUB_LAST_OUT_4=$(( $(date +%s) - 30 ))
+    a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
+    b="$("$REPO_ROOT/scripts/.pane-render" snapdump 2>/dev/null || true)"
+    unset STUB_LAST_OUT_4
+    assert_eq "the nested path lookup agrees across the halves" "$a" "$b"
+fi
+unset STUB_PANE_PATH_4
+
+# an absolute path outside $HOME takes the double-dashed form
+rm -f "$XDG_CACHE_HOME/tmux-fzf/omp/%4"
+export STUB_PANE_PATH_4='/Volumes/X/y/ComfyUI'
+mkdir -p "$HOME/.omp/agent/sessions/--Volumes-X-y-ComfyUI--"
+cat > "$HOME/.omp/agent/sessions/--Volumes-X-y-ComfyUI--/t.jsonl" <<'JSONL'
+{"type":"message","id":"v1","timestamp":"2026-12-28T10:00:01.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"abs done"}]}}
+JSONL
+out=$(render)
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "an absolute path finds its session dir" "omp $DONE" "$line"
+assert_eq "the absolute session dir publishes its transcript" \
+    "done${sep}abs done" "$(sidecar4)"
+unset STUB_PANE_PATH_4
+
+# a symlinked absolute path resolves first: /tmp is /private/tmp on macOS,
+# and the session dir is named after the resolved path
+rt="$(cd -P /tmp 2>/dev/null && pwd)" || rt=""
+case "$rt" in
+    /private/tmp) symdir='--private-tmp--' ;;
+    /tmp) symdir='--tmp--' ;;
+    *) symdir='' ;;
+esac
+if [ -n "$symdir" ]; then
+    rm -f "$XDG_CACHE_HOME/tmux-fzf/omp/%4"
+    export STUB_PANE_PATH_4='/tmp'
+    mkdir -p "$HOME/.omp/agent/sessions/$symdir"
+    cat > "$HOME/.omp/agent/sessions/$symdir/t.jsonl" <<'JSONL'
+{"type":"message","id":"s1","timestamp":"2026-12-28T10:00:01.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"symlink done"}]}}
+JSONL
+    out=$(render)
+    line=$(line_of "$out" 'ops:0.0')
+    assert_contains "a symlinked absolute path finds its session dir" "omp $DONE" "$line"
+    assert_eq "the resolved session dir publishes its transcript" \
+        "done${sep}symlink done" "$(sidecar4)"
+    unset STUB_PANE_PATH_4
+fi
 
 finish "omp-adapter.t.sh"

@@ -86,6 +86,65 @@ omp_replay() { # omp_replay <jsonl>
     ' "$1"
 }
 
+# omp_has_jsonl <dir> — the directory holds a session transcript
+omp_has_jsonl() { # omp_has_jsonl <dir>
+    local f
+    for f in "$1"/*.jsonl; do [[ -e "$f" ]] && return 0; done
+    return 1
+}
+
+# omp_transcript <pane-path> — the newest session transcript of the pane's
+# directory, or nothing. The session directory is the first candidate that
+# exists and holds a *.jsonl, in the order omp names them: the legacy direct
+# form (the path with every slash turned into a dash), the home form (a dash
+# plus the path relative to $HOME with slashes turned into dashes), and the
+# absolute form (double dashes around the absolute path with its leading
+# slash removed and every slash turned into a dash) — tried as given and
+# symlink-resolved alike, so a pane in /tmp finds --private-tmp--. The
+# newest *.jsonl of that directory is the live session — the same discovery
+# .pane-render's adapter uses.
+omp_transcript() { # omp_transcript <path>
+    local path="$1" dir cand rel newest
+    [[ -d "$omp_sessions" ]] || return 1
+    dir=""
+    # the legacy direct form: the path with every slash turned into a dash
+    cand="${omp_sessions}/${path//\//-}"
+    if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+        dir="$cand"
+    fi
+    # the home form: a dash plus the home-relative path
+    if [[ -z "$dir" && "$path" == "$HOME"/* ]]; then
+        rel="${path#"$HOME"/}"
+        cand="${omp_sessions}/-${rel//\//-}"
+        if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+            dir="$cand"
+        fi
+    fi
+    # the absolute form: double dashes around the path without its leading
+    # slash — as given, then with the symlinks resolved (/tmp is
+    # /private/tmp on macOS)
+    if [[ -z "$dir" && "$path" == /* ]]; then
+        rel="${path#/}"
+        cand="${omp_sessions}/--${rel//\//-}--"
+        if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+            dir="$cand"
+        else
+            rel="$(cd -P -- "$path" 2>/dev/null && pwd)"
+            if [[ -n "$rel" && "$rel" != "$path" ]]; then
+                rel="${rel#/}"
+                cand="${omp_sessions}/--${rel//\//-}--"
+                if [[ -d "$cand" ]] && omp_has_jsonl "$cand"; then
+                    dir="$cand"
+                fi
+            fi
+        fi
+    fi
+    [[ -n "$dir" ]] || return 1
+    newest="$(ls -t "$dir"/*.jsonl 2>/dev/null | head -1)"
+    [[ -n "$newest" ]] || return 1
+    printf '%s\n' "$newest"
+}
+
 agent_lines() {
     local agents pid target path kind state sess label done total line
     agents="$("$CURRENT_DIR/.pane-render" agents 2>/dev/null)" || return 0
@@ -101,14 +160,10 @@ agent_lines() {
                 file="$tas_dir/panes/${key}_${pid}.tasks"
             fi
         fi
-        if [ -z "$file" ] && [ "$kind" = "omp" ] && [ -d "$omp_sessions" ]; then
-            local dir="${omp_sessions}/${path//\//-}"
-            [ -d "$dir" ] || dir="${omp_sessions}/-${path#"$HOME"/}"
-            if [ -d "$dir" ]; then
-                local newest
-                newest="$(ls -t "$dir"/*.jsonl 2>/dev/null | head -1)"
-                [ -n "$newest" ] && file="$newest" && local replay=1
-            fi
+        if [ -z "$file" ] && [ "$kind" = "omp" ]; then
+            local tr
+            tr="$(omp_transcript "$path")" || tr=""
+            [ -n "$tr" ] && file="$tr" && local replay=1
         fi
         [ -n "$file" ] || continue
         local tasks=""

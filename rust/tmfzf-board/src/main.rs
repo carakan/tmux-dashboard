@@ -271,10 +271,61 @@ fn finished_state(
 // and both resolve an omp pane's state through here.
 // ---------------------------------------------------------------------------
 
+/// The newest *.jsonl of a directory, or None — the bash `ls -t | head -1`.
+fn newest_jsonl(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let mt = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            if newest.as_ref().map(|(t, _)| mt > *t).unwrap_or(true) {
+                newest = Some((mt, p));
+            }
+        }
+    }
+    newest.map(|(_, p)| p)
+}
+
+/// The session directory of a pane's path — the first candidate that exists
+/// and holds a *.jsonl, in the order omp names them: the legacy direct form
+/// (the path with every slash turned into a dash), the home form (a dash
+/// plus the path relative to $HOME with slashes turned into dashes), and
+/// the absolute form (double dashes around the absolute path with its
+/// leading slash removed and every slash turned into a dash) — tried as
+/// given and symlink-resolved alike, so a pane in /tmp finds --private-tmp--.
+fn omp_session_dir(omp_sessions: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
+    let home = format!("{}/", std::env::var("HOME").unwrap_or_default());
+    let mut cands: Vec<std::path::PathBuf> = vec![omp_sessions.join(path.replace('/', "-"))];
+    if let Some(rel) = path.strip_prefix(&home) {
+        cands.push(omp_sessions.join(format!("-{}", rel.replace('/', "-"))));
+    }
+    if let Some(abs) = path.strip_prefix('/') {
+        cands.push(omp_sessions.join(format!("--{}--", abs.replace('/', "-"))));
+        // the symlink-resolved path: the bash half resolves it with
+        // `cd -P` + `pwd`, this with canonicalize — the same answer
+        if let Ok(resolved) = std::fs::canonicalize(path) {
+            let r = resolved.to_string_lossy().into_owned();
+            if r != path {
+                let r = r.strip_prefix('/').unwrap_or(&r).replace('/', "-");
+                cands.push(omp_sessions.join(format!("--{}--", r)));
+            }
+        }
+    }
+    cands
+        .into_iter()
+        .find(|d| d.is_dir() && newest_jsonl(d).is_some())
+}
+
 /// The newest session transcript of a pane's directory — the same discovery
-/// agent_tasks_cmd already resolves: the session dir is the path with its
-/// slashes turned into dashes (the fallback for a path under $HOME is the
-/// dash-prefixed remainder), and the newest *.jsonl is the live session.
+/// agent_tasks_cmd already resolves: omp_session_dir picks the session
+/// directory (the first candidate that holds a *.jsonl), and the newest
+/// *.jsonl of it is the live session.
 fn omp_transcript(path: &str) -> Option<std::path::PathBuf> {
     let omp_sessions = std::env::var("OMP_SESSION_DIR")
         .ok()
@@ -293,33 +344,8 @@ fn omp_transcript(path: &str) -> Option<std::path::PathBuf> {
     if !omp_sessions.is_dir() {
         return None;
     }
-    let home = format!("{}/", std::env::var("HOME").unwrap_or_default());
-    let direct = omp_sessions.join(path.replace('/', "-"));
-    let dir = if direct.is_dir() {
-        direct
-    } else {
-        omp_sessions.join(format!("-{}", path.strip_prefix(&home).unwrap_or(path)))
-    };
-    if !dir.is_dir() {
-        return None;
-    }
-    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let mt = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            if newest.as_ref().map(|(t, _)| mt > *t).unwrap_or(true) {
-                newest = Some((mt, p));
-            }
-        }
-    }
-    newest.map(|(_, p)| p)
+    let dir = omp_session_dir(&omp_sessions, path)?;
+    newest_jsonl(&dir)
 }
 
 /// The first `"key":"..."` value at or after `from`, up to the next quote —
@@ -434,6 +460,10 @@ fn omp_derive(text: &str) -> Option<(String, String)> {
                 }
             }
             saw_asst = true;
+            // an assistant message answers the user message that opened the
+            // turn before it: the turn is closed, so a transcript that ends
+            // on an assistant stop reads done, not working
+            user_after = false;
         }
         // a user message after the last assistant message opens a new turn:
         // the agent owes a response, so the pane reads working
@@ -973,9 +1003,9 @@ fn print_snapshot() -> io::Result<()> {
                         // the cache must not serve the older parse
                         let tsize = std::fs::metadata(&tr).map(|m| m.len()).unwrap_or(0);
                         // the key carries the derive version: a memo written
-                        // before the progress bar must not serve a detail
-                        // without it
-                        let ckey = format!("v2 {tmt} {tsize}");
+                        // before the turn-close fix must not serve the stale
+                        // state it cached
+                        let ckey = format!("v3 {tmt} {tsize}");
                         let mut derived: Option<(String, String)> = None;
                         if let Ok(text) = std::fs::read_to_string(&cf) {
                             let mut it = text.lines();
@@ -2430,7 +2460,6 @@ fn agent_tasks_cmd() -> io::Result<()> {
                 })
                 .unwrap_or_default()
         });
-    let home = format!("{}/", std::env::var("HOME").unwrap_or_default());
     let mut out = String::new();
     for (pid, target, path, kind) in &agents_contract(&blocks) {
         let sess = target.split(':').next().unwrap_or_default();
@@ -2441,34 +2470,8 @@ fn agent_tasks_cmd() -> io::Result<()> {
         if sidecar.is_file() {
             file = Some(sidecar);
         } else if kind == "omp" && omp_sessions.is_dir() {
-            let direct = omp_sessions.join(path.replace('/', "-"));
-            let dir = if direct.is_dir() {
-                direct
-            } else {
-                omp_sessions.join(format!("-{}", path.strip_prefix(&home).unwrap_or(path)))
-            };
-            if dir.is_dir() {
-                let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-                if let Ok(rd) = std::fs::read_dir(&dir) {
-                    for entry in rd.flatten() {
-                        let p = entry.path();
-                        if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-                            continue;
-                        }
-                        let mt = entry
-                            .metadata()
-                            .and_then(|m| m.modified())
-                            .unwrap_or(std::time::UNIX_EPOCH);
-                        let better = match &newest {
-                            Some((t, _)) => mt > *t,
-                            None => true,
-                        };
-                        if better {
-                            newest = Some((mt, p));
-                        }
-                    }
-                }
-                if let Some((_, p)) = newest {
+            if let Some(dir) = omp_session_dir(&omp_sessions, path) {
+                if let Some(p) = newest_jsonl(&dir) {
                     file = Some(p);
                     replay = true;
                 }
@@ -3280,6 +3283,85 @@ mod tests {
         // does not fire and the capture heuristic owns the pane
         let empty = "{\"type\":\"session\",\"id\":\"t\"}\n";
         assert_eq!(omp_derive(empty), None);
+    }
+
+    #[test]
+    fn a_stop_closes_the_turn_a_user_message_opened() {
+        // user → assistant(toolUse) → toolResult → assistant(stop): the stop
+        // closes the turn the user message opened, so the transcript reads
+        // done with the last reply — a user message before the assistant
+        // work does not hold the turn open past it
+        let closed = concat!(
+            "{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"go\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"running\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"r1\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"bash\",\"content\":[]}}\n",
+            "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All done.\"}]}}\n",
+        );
+        assert_eq!(
+            omp_derive(closed),
+            Some(("done".to_string(), "All done.".to_string()))
+        );
+        // a real multi-turn transcript: every user message between assistant
+        // turns opens a turn, and the assistant stop that answers it closes
+        // it again — the transcript that ends on a stop reads done
+        let multi = concat!(
+            "{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"go\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"first\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"u2\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"again\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"running\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"r1\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"bash\",\"content\":[]}}\n",
+            "{\"type\":\"message\",\"id\":\"a3\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All done.\"}]}}\n",
+        );
+        assert_eq!(
+            omp_derive(multi),
+            Some(("done".to_string(), "All done.".to_string()))
+        );
+        // the same transcript without the last stop: the trailing user
+        // message holds the turn open, so the pane reads working
+        let trailing = concat!(
+            "{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"go\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"first\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"u2\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"again\"}]}}\n",
+        );
+        assert_eq!(
+            omp_derive(trailing),
+            Some(("working".to_string(), String::new()))
+        );
+    }
+
+    #[test]
+    fn the_session_dir_lookup_matches_omp_naming() {
+        let dir =
+            std::env::temp_dir().join(format!("tmfzf-omp-dir-{}", std::process::id()));
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let home = std::env::var("HOME").unwrap_or_default();
+        // the home form: a dash plus the home-relative path, slashes turned
+        // into dashes — a nested path resolves through it
+        let nested = sessions.join("-deep-nested-dir");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("t.jsonl"), "{\"type\":\"session\"}\n").unwrap();
+        assert_eq!(
+            omp_session_dir(&sessions, &format!("{home}/deep/nested/dir")),
+            Some(nested)
+        );
+        // the absolute form: double dashes around the absolute path with its
+        // leading slash removed and every slash turned into a dash
+        let abs = sessions.join("--Volumes-X-y-ComfyUI--");
+        std::fs::create_dir_all(&abs).unwrap();
+        std::fs::write(abs.join("t.jsonl"), "{\"type\":\"session\"}\n").unwrap();
+        assert_eq!(
+            omp_session_dir(&sessions, "/Volumes/X/y/ComfyUI"),
+            Some(abs)
+        );
+        // a directory without a transcript is not a hit: the lookup reports
+        // nothing when no candidate holds one
+        std::fs::create_dir_all(sessions.join("-empty-dir")).unwrap();
+        assert_eq!(
+            omp_session_dir(&sessions, &format!("{home}/empty/dir")),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

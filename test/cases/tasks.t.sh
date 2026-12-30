@@ -62,11 +62,19 @@ cat > "$HOME/.omp/agent/sessions/-w1/2026-01-01T00-00-00_z.jsonl" <<'JSONL'
 {"role":"tool","name":"todo","arguments":{"op":"init","i":"seed","items":["fix the parser","ship it"]}}
 {"role":"tool","name":"todo","arguments":{"op":"done","i":"x","items":["fix the parser"]}}
 JSONL
+# a nested home path resolves through the home form of the session dir:
+# a dash plus the path relative to $HOME, slashes turned into dashes
+mkdir -p "$HOME/.omp/agent/sessions/-deep-nested-dir"
+cat > "$HOME/.omp/agent/sessions/-deep-nested-dir/t.jsonl" <<'JSONL'
+{"role":"tool","name":"todo","arguments":{"op":"init","i":"seed","items":["draft the plan","ship it"]}}
+{"role":"tool","name":"todo","arguments":{"op":"done","i":"x","items":["draft the plan"]}}
+JSONL
+printf 'agent\n' > "$XDG_CACHE_HOME/tmux-agent-status/panes/main_%8.agent"
 # the agent panes run omp: the ps fixture has to know their roots, the same
 # way lib.sh's fixture knows the lib stub's pids
 cat > "$STUB_BIN/ps" <<'PSTUB'
 #!/usr/bin/env bash
-printf '%s\n' '9001 1 Sl+ omp --continue' '9002 1 Sl+ omp --continue'
+printf '%s\n' '9001 1 Sl+ omp --continue' '9002 1 Sl+ omp --continue' '9003 1 Sl+ omp --continue'
 PSTUB
 chmod +x "$STUB_BIN/ps"
 cat > "$STUB_BIN/tmux" <<STUB
@@ -74,12 +82,13 @@ cat > "$STUB_BIN/tmux" <<STUB
 case "\$1" in
     list-panes)
         if [ "\$4" = '#{pane_id}' ]; then
-            printf '%%9\n%%7\n'
+            printf '%%9\n%%7\n%%8\n'
         else
             # ten fields, unit separated: the \037 escapes keep the field
             # order readable instead of counting printf arguments
             printf '%%9\037main:0.1\037main\0370\037w1\037omp\0370\037omp · w1\037%s/w1\0379001\n' "$HOME"
             printf '%%7\037main:0.2\037main\0370\037w2\037omp\0370\037omp · w2\037%s/w2\0379002\n' "$HOME"
+            printf '%%8\037main:0.3\037main\0370\037w3\037omp\0370\037omp · nested\037%s/deep/nested/dir\0379003\n' "$HOME"
         fi
         ;;
     select-pane) printf 'select-pane %s\n' "\$3" >> "$STUB_TMUX_LOG" ;;
@@ -110,6 +119,13 @@ case "$out" in
     *) ok= ;;
 esac
 assert_eq "the sidecar contract carries states" "1" "$ok"
+# the nested home path finds its session dir through the home form
+out="$("$REPO_ROOT/scripts/agent-tasks.sh" 2>/dev/null)"
+case "$out" in
+    *"@%8"*"1/2"*) ok=1 ;;
+    *) ok= ;;
+esac
+assert_eq "the nested home path finds its session dir" "1" "$ok"
 
 : > "$STUB_TMUX_LOG"; rm -f "$SANDBOX/fzf.count"
 STUB_FZF_PICK1=2 "$REPO_ROOT/scripts/tasks.sh" >/dev/null 2>&1
