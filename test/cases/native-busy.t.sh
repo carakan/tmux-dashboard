@@ -10,7 +10,7 @@
 
 sep=$'\x1f'
 RUN="$(printf '\033[1;33m⣽\033[0m')"
-NAT="$(printf '\033[1;33m\033[0m')"
+NAT="$(printf '\033[34m\033[0m')"
 stub_tmux
 export HOME="$SANDBOX"   # no real sidecar leaks in
 
@@ -41,7 +41,7 @@ case "$line" in
 esac
 line=$(printf '%s\n' "$out" | grep '▸ dev' | head -1)
 assert_contains "the session header counts agents and native processes apart" \
-    "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽ 1\033[0m \033[1;33m 2\033[0m')" "$line"
+    "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽ 1\033[0m \033[34m 2\033[0m')" "$line"
 
 # the awk half resolves the same states: one byte-identical flat list
 a="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" flat 2>/dev/null)"
@@ -54,16 +54,23 @@ LC="$SANDBOX/lcache"
 mkdir -p "$LC"
 TMUX_FZF_PANE_CACHE="$LC" "$REPO_ROOT/scripts/.pane-render" refresh >/dev/null 2>&1
 hdr="$(TMUX_FZF_PANE_CACHE="$LC" "$REPO_ROOT/scripts/.pane-render" header switch 2>/dev/null)"
-assert_contains "legend explains the native glyph" "$(printf '\033[1;33m\033[0m native')" "$hdr"
+assert_contains "legend explains the native glyph" "$(printf '\033[34m\033[0m native')" "$hdr"
 assert_contains "legend explains the agent spinner" "$(printf '\033[1;33m⣽\033[0m busy')" "$hdr"
 rm -rf "$LC"
 
 # the native glyph is re-skinnable on its own, without touching the spinner
 out=$(TMUX_FZF_GLYPH_NATIVE='P' "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
 line=$(printf '%s\n' "$out" | grep 'htop' | head -1)
-assert_contains "TMUX_FZF_GLYPH_NATIVE re-skins the native pane" "htop $(printf '\033[1;33mP\033[0m')" "$line"
+assert_contains "TMUX_FZF_GLYPH_NATIVE re-skins the native pane" "htop $(printf '\033[34mP\033[0m')" "$line"
 line=$(printf '%s\n' "$out" | grep 'claude' | head -1)
 assert_contains "re-skinning the native glyph leaves the agent spinner alone" "claude $RUN" "$line"
+
+# and its color is re-skinnable without touching the agent running color
+out=$(TMUX_FZF_COLOR_NATIVE='35' "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
+line=$(printf '%s\n' "$out" | grep 'htop' | head -1)
+assert_contains "TMUX_FZF_COLOR_NATIVE re-skins the native pane color" "htop $(printf '\033[35m\033[0m')" "$line"
+line=$(printf '%s\n' "$out" | grep 'claude' | head -1)
+assert_contains "re-skinning the native color leaves the agent spinner color alone" "claude $RUN" "$line"
 
 # --- the ssh destination label ------------------------------------------------
 # STUB_SSH_PANE adds a pane whose root runs "ssh macbook" under its shell:

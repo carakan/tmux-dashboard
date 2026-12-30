@@ -116,7 +116,7 @@ dir_shrink='
     # shell (nvim, ssh, ruby …) — carry a static process glyph: there is no
     # agent loop to animate, and a spinner would read as an agent turn.
     function native_glyph() {
-        return run_c (ENVIRON["G_NATIVE"] != "" ? ENVIRON["G_NATIVE"] : "") rst
+        return nat_c (ENVIRON["G_NATIVE"] != "" ? ENVIRON["G_NATIVE"] : "") rst
     }
     function pane_glyph(id, st) {
         if (st == "running" && (id in nbset)) return native_glyph()
@@ -130,6 +130,7 @@ dir_shrink='
         # exports the escapes, so tree, picks, flat, the legend and the status
         # segment all speak one re-skinable vocabulary.
         run_c = ENVIRON["C_RUN"]; done_c = ENVIRON["C_DONE"]; ready_c = ENVIRON["C_READY"]
+        nat_c = ENVIRON["C_NATIVE"]
         ask_c = ENVIRON["C_ASK"]; askc_b = ENVIRON["C_ASK_B"]
         wait_c = ENVIRON["C_WAIT"]; parked_c = ENVIRON["C_PARKED"]; dead_c = ENVIRON["C_DEAD"]
         stuck_c = ENVIRON["C_STUCK"]
@@ -592,7 +593,7 @@ resolve_styles() {
     G_DEAD="${TMUX_FZF_GLYPH_DEAD:-✝}"
     G_STUCK="${TMUX_FZF_GLYPH_STUCK:-⚠}"
     G_NATIVE="${TMUX_FZF_GLYPH_NATIVE:-}"
-    for name in "RUNNING:1;33" "DONE:1;32" "READY:32" "ASK:1;31" "WAIT:36" "PARKED:2" "DEAD:2;31" "STUCK:1;31"; do
+    for name in "RUNNING:1;33" "DONE:1;32" "READY:32" "ASK:1;31" "WAIT:36" "PARKED:2" "DEAD:2;31" "STUCK:1;31" "NATIVE:34"; do
         st="${name%%:*}"; dflt="${name#*:}"
         v="TMUX_FZF_COLOR_$st"; v="${!v}"
         [ -n "$v" ] || v="$dflt"
@@ -615,7 +616,7 @@ resolve_styles() {
         *)       C_ASK_B="${C_ASK/\[/[2;}" ;;
     esac
     RSTB=$'\e[0m'
-    export C_RUN C_DONE C_READY C_ASK C_ASK_B C_WAIT C_PARKED C_DEAD C_STUCK RSTB
+    export C_RUN C_DONE C_READY C_ASK C_ASK_B C_WAIT C_PARKED C_DEAD C_STUCK C_NATIVE RSTB
     export G_RUN G_DONE G_READY G_ASK G_WAIT G_PARKED G_DEAD G_STUCK G_NATIVE
 }
 resolve_styles
@@ -1366,7 +1367,7 @@ render_tree() {
             # a wide character and crowds the digit next to it.
             if (cnt[s, "w"]) counts = counts " " stuck_c ENVIRON["G_STUCK"] " " cnt[s, "w"] rst
             if (cnt[s, "r"]) counts = counts " " run_c (ENVIRON["G_RUN"] != "" ? ENVIRON["G_RUN"] : spin_frame) " " cnt[s, "r"] rst
-            if (cnt[s, "nr"]) counts = counts " " run_c (ENVIRON["G_NATIVE"] != "" ? ENVIRON["G_NATIVE"] : "") " " cnt[s, "nr"] rst
+            if (cnt[s, "nr"]) counts = counts " " nat_c (ENVIRON["G_NATIVE"] != "" ? ENVIRON["G_NATIVE"] : "") " " cnt[s, "nr"] rst
             if (cnt[s, "k"]) counts = counts " " done_c ENVIRON["G_DONE"] " " cnt[s, "k"] rst
             if (cnt[s, "ready"]) counts = counts " " ready_c ENVIRON["G_READY"] " " cnt[s, "ready"] rst
             if (cnt[s, "a"]) counts = counts " " ask_c ENVIRON["G_ASK"] " " cnt[s, "a"] rst
@@ -1482,7 +1483,7 @@ render_legend() {
     legend=""
     [[ "$states" == *" stuck "* ]] && legend+="$C_STUCK${G_STUCK:-⚠}$RSTB stuck  "
     [[ "$states" == *" running "* ]] && legend+="$C_RUN${G_RUN:-⣽}$RSTB busy  "
-    [[ "$states" == *" native "* ]] && legend+="$C_RUN$G_NATIVE$RSTB native  "
+    [[ "$states" == *" native "* ]] && legend+="$C_NATIVE$G_NATIVE$RSTB native  "
     [[ "$states" == *" done "* ]] && legend+="$C_DONE$G_DONE$RSTB done  "
     [[ "$states" == *" ready "* ]] && legend+="$C_READY$G_READY$RSTB ready  "
     [[ "$states" == *" ask "* ]] && legend+="$C_ASK$G_ASK$RSTB waiting  "
