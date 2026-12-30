@@ -83,6 +83,15 @@ test/run.sh rust                              # bash<->rust parity case
   exits 0 and `PATH="/usr/bin:$PATH" test/run.sh session-preview` reports
   `cases: 1 passed, 0 failed`; the full suite was not re-run (the other 31
   cases were already 0-failed).
+
+- **Update (G5 fixed, 2026-12-30):** the new `test/cases/pane-actions.t.sh`
+  adds 43 checks (all ok), so the totals become **33 cases / 615 checks, 0
+  failed** (572 + 43). Verified directly: `bash
+  test/cases/pane-actions.t.sh` exits 0 and `PATH="/usr/bin:$PATH"
+  test/run.sh pane-actions` reports `cases: 1 passed, 0 failed`; `test/run.sh
+  pane` reports `cases: 2 passed, 0 failed` (the new case prefix-matches
+  "pane"; pane.t.sh itself still passes). The full suite was not re-run (the
+  other 32 cases were already 0-failed).
 - Check counts come from each case's `finish` summary. Note: a few checks are
   grouped — e.g. `no-eval.t.sh` counts 10 per-file "sources .envs" assertions
   but prints one `ok` line for them ("grouped as one"), so printed `ok` lines
@@ -113,14 +122,14 @@ test; *no test* = neither.
 | `scripts/agent-hub.sh` | agent-hub.t.sh; omp-adapter.t.sh; state-lifecycle.t.sh | direct (orchestrator set/clear, `list`, `list --json`, `spawn`, `state`); subcommands `send`/`wait`/`focus`/`close` (README:514) have no test | covered (partial — see G6) |
 | `scripts/agent-nav.sh` | agent-nav.t.sh | direct (prev/next across sessions, wrap, dead-pane skip, from non-agent pane; `TMUX_FZF_NO_RUST=1` variant) | covered |
 | `scripts/agent-tasks.sh` | tasks.t.sh | direct (tasks.t.sh:92) + rust/bash parity (tasks.t.sh:126-128); indirect via `tasks.sh:78` | covered |
-| `scripts/cleanup.sh` | cleanup.t.sh | direct (sweep kills dead panes + paneless sessions, reports count, plain sessions untouched); the pane-picker "cleanup" dispatch (`pane.sh:94-96`) is not exercised | covered |
+| `scripts/cleanup.sh` | cleanup.t.sh; pane-actions.t.sh | direct (sweep kills dead panes + paneless sessions, reports count, plain sessions untouched); the pane-picker "cleanup" dispatch (`pane.sh:94-96`) is exercised by pane-actions.t.sh (G5 fixed 2026-12-30) | covered |
 | `scripts/clipboard.sh` | clipboard.t.sh | direct (copyq history listing `%`-safe, paste sequence, tmux-buffer fallback) | covered |
 | `scripts/command.sh` | command.t.sh | direct (`[cancel]` first, `command-prompt -I` prefill with first token, MRU record/suggest/footer end-to-end) | covered |
 | `scripts/copy-mode.sh` | copy-mode.t.sh | direct (`[cancel]` first, `send-keys -X <target>` = first word of pick, MRU end-to-end) | covered |
 | `scripts/keybinding.sh` | keybinding.t.sh | direct (`[cancel]` prepend, copy-mode trigger condition, list-keys field stripping) | covered |
 | `scripts/menu.sh` | menu.t.sh | direct (`TMUX_FZF_MENU` pair parsing, regex-safe command lookup, direct tmux execution, popup branch) | covered |
 | `scripts/mru.sh` | mru.t.sh; command.t.sh; copy-mode.t.sh; menumain.t.sh; session.t.sh; window.t.sh; revive.t.sh | direct (per-namespace logs, recency suggestions, prune walk, legacy single-arg form, rust/awk parity for delegated subcommands); indirect/end-to-end MRU wiring through those pickers | covered |
-| `scripts/pane.sh` | pane.t.sh; state-filter.t.sh; state-lifecycle.t.sh | direct: `switch` (37 invocations), `kill` (flat list + `[current]`), `join` (static tree while typing), popup geometry, `TMUX_FZF_PANE_STATE` filter + ctrl-x cycle, done/ready lifecycle; **not** exercised: `break`, `swap`, `layout`, `resize` actions (pane.sh:64) | covered (partial — see G5) |
+| `scripts/pane.sh` | pane.t.sh; state-filter.t.sh; state-lifecycle.t.sh; pane-actions.t.sh | direct: `switch` (37 invocations), `kill` (flat list + `[current]`), `join` (static tree while typing), popup geometry, `TMUX_FZF_PANE_STATE` filter + ctrl-x cycle, done/ready lifecycle; `break`, `swap`, `layout`, `resize` and the `cleanup` dispatch (pane.sh:64,94-96) covered by pane-actions.t.sh (G5 fixed 2026-12-30) | covered |
 | `scripts/process.sh` | process.t.sh | direct (ps header stripping, action dispatch, signal map, kill vs sudo split-window branches) | covered |
 | `scripts/prompts.sh` | prompts.t.sh | direct (saved prompts one-file-per-name, append-only send log, recency ordering, history re-send verbatim) | covered |
 | `scripts/quota.sh` | quota.t.sh; rust.t.sh; ui.t.sh (indirect) | direct (Claude OAuth usage + Codex rate limits with stubbed curl/codex, expired-login and not-logged-in parity); rust.t.sh parser parity on two response shapes; indirect: `main.sh` menu-header probe under ui.t.sh | covered |
@@ -159,6 +168,7 @@ without `finish` were counted by running them individually).
 | mru.t.sh | 16 | MRU bookkeeping: per-namespace append-only logs, recency suggestions, prune walk, legacy single-argument form, rust/awk parity for delegated subcommands. |
 | no-eval.t.sh | 12 | Static invariants: no `eval` of options / removed knobs; the 10 listed entry points source `.envs` (grouped as one line); preview options always expanded as arrays. |
 | omp-adapter.t.sh | 26 | omp transcript adapter: unanswered question → `ask`, open turn with todo in progress → `working`, finished turn → `done` aging to `ready`; v2 sidecar (`state<US>detail`) published for consumers; v1 sidecar still drives; adapter fires only on omp kind; capture heuristic stays the fallback. |
+| pane-actions.t.sh | 43 | The pane.sh structural actions end to end: `layout` emits `select-layout tiled` from the exact five-layouts+cancel list (cancel silent); `resize` direction list `left/right/up/down/[cancel]`, horizontal sizes `1 2 3 5 10 20 30 [cancel]`, vertical `1 2 3 5 10 15 20 30 [cancel]`, emitting `-L 10`, `-R 5`, `-U 3`, `-D 20`, cancel at either picker silent; `swap`'s second picker drops the first target's line and keeps the other panes + `[cancel]`, `dev:2.2`→`dev:2.3` emits `swap-pane -s dev:2.2 -t dev:2.3`; `break` targets `dev:4` = highest window index + 1; the `cleanup` dispatch runs `scripts/cleanup.sh` (dead pane killed + counted report; idle "nothing to clean"). Every run exits 0 with silent stdout. **G5 fixed 2026-12-30.** |
 | pane.t.sh | 109 | End-to-end pane picker: session ▸ window › pane tree (hierarchical MRU order, agent status glyphs, ANSI styling), recorded pick, fzf plumbing (geometry via `FZF_DEFAULT_OPTS`, tree flags, preview argv), `kill` flat list with `[current]`, `join` tree static while typing, popup geometry, `.preview` parses tree/flat/cancel lines. |
 | preview.t.sh | 12 | `.preview-full` bridge records selection (target + picker pid) and launches the watcher in a popup; later press retargets; `.preview-watch` closes on q/Esc, missing selection file, closed stdin, dead picker; `.envs` arrays (alt-v bind survives `PREVIEW=0`; fold width = real preview width). **G3 fixed 2026-12-29 (portable `.preview-full` launch): all 12 checks pass; the case exits 0.** |
 | process.t.sh | 16 | ps header stripping, action dispatch, signal map, same-user (kill) vs other-user (sudo split-window) branches. |
@@ -319,6 +329,26 @@ pane.t.sh (+ state-filter/state-lifecycle) invoke only `switch` (37×),
 dispatch branches have no behavioural coverage (the "cleanup" dispatch at
 pane.sh:94-96 is likewise untested, though cleanup.sh itself is covered
 directly).
+
+**Fixed 2026-12-30:** new `test/cases/pane-actions.t.sh` (43 checks) runs the
+real `scripts/pane.sh` against a stub tmux and an env-driven stub fzf that
+pops one pick per invocation from an answer queue: `layout` emits
+`select-layout tiled` and its list is exactly the five layouts + `[cancel]`
+(cancel emits nothing, exit 0); `resize` direction list `left/right/up/down/
+[cancel]`, horizontal sizes `1 2 3 5 10 20 30 [cancel]`, vertical
+`1 2 3 5 10 15 20 30 [cancel]`, with `-L 10`, `-R 5`, `-U 3`, `-D 20` emitted
+and cancel at either picker exiting 0 silently; `swap`'s second picker drops
+the first target's line and keeps the other panes + `[cancel]`, `dev:2.2` →
+`dev:2.3` emits `swap-pane -s dev:2.2 -t dev:2.3`, cancel emits nothing;
+`break` (stub `display-message` answering `[dev] 2:w2*`, windows 0/2/3) emits
+`break-pane -s dev:2.2 -t dev:4` (highest index + 1); the `cleanup` dispatch
+runs `scripts/cleanup.sh` end to end (dead pane killed + counted report; idle
+"nothing to clean"). Every run exits 0 with silent stdout. The stub's new
+answers are knob-gated (`STUB_DM_DEFAULT`, `STUB_LIST_WINDOWS`,
+`STUB_DEAD_PANES`, `STUB_ALIVE_SESSIONS`) so existing cases keep their
+behaviour. Verified: `bash test/cases/pane-actions.t.sh` exits 0;
+`test/run.sh pane-actions` reports `cases: 1 passed, 0 failed`;
+`test/run.sh pane` still reports pane.t.sh passing.
 
 G6. **`agent-hub.sh send/wait/focus/close` untested** — documented at
 README:514 ("`send`, `wait`, `focus` and `close` operate on a named peer, and

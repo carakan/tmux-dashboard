@@ -31,6 +31,8 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           TMUX_FZF_ORDER FZF_DEFAULT_OPTS FZF_QUERY \
           STUB_TMUX_LOG STUB_PANE_ID STUB_LAST STUB_CURRENT STUB_PANES_DIR \
           STUB_FZF_PICK_GREP STUB_FZF_PICK1 STUB_FZF_PICK2 STUB_FZF_VERSION \
+          STUB_DM_DEFAULT STUB_LIST_WINDOWS STUB_DEAD_PANES STUB_ALIVE_SESSIONS \
+          STUB_FZF_ANSWERS \
           STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_SESSION_NAME \
           STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH STUB_LAST_OUT \
           STUB_LAST_OUT_0 STUB_LAST_OUT_1 STUB_LAST_OUT_2 STUB_LAST_OUT_3 \
@@ -97,11 +99,23 @@ case "\$1" in
             *'#{session_name}'*) echo "\${STUB_SESSION_NAME:-dev}" ;;
             *'#{pane_pid}'*) echo "\${STUB_PANE_PID:-5014}" ;;
             *'#{pane_current_path}'*) echo "\${STUB_PANE_PATH:-\$HOME/w3}" ;;
-            *) echo "\${STUB_CURRENT:-dev:2.1}: vim" ;;
+            # Free-text messages (no -p format) print nothing, like real tmux —
+            # the cleanup report must not leak into the caller's stdout.
+            *'tmux-fzf cleanup:'*) : ;;
+            # No format argument: the default display format. STUB_DM_DEFAULT
+            # overrides the answer (the break action's "[session] N:wN*" probe).
+            *) echo "\${STUB_DM_DEFAULT:-\${STUB_CURRENT:-dev:2.1}: vim}" ;;
           esac ;;
       esac ;;
   list-panes)
-      if [ "\$4" = '#{pane_id}' ]; then
+      # Knob-gated cleanup fixtures: STUB_DEAD_PANES ("<id> 1" lines) answers
+      # the pane_dead format query, STUB_ALIVE_SESSIONS answers the
+      # session_name format query. Unset, the rows below answer as before.
+      if [ -n "\${STUB_DEAD_PANES:-}" ] && printf '%s' "\$4" | grep -q pane_dead; then
+          printf '%s\n' "\$STUB_DEAD_PANES"
+      elif [ -n "\${STUB_ALIVE_SESSIONS:-}" ] && [ "\$4" = '#{session_name}' ]; then
+          printf '%s\n' "\$STUB_ALIVE_SESSIONS"
+      elif [ "\$4" = '#{pane_id}' ]; then
           printf '%%0\n%%1\n%%2\n%%3\n%%5\n%%4\n'
       else
           # one row carries all 13 fields the renderers parse; field 13 is
@@ -155,6 +169,9 @@ case "\$1" in
         *) : ;;
       esac ;;
   list-sessions) printf 'dev\nops\n' ;;
+  # Knob-gated: STUB_LIST_WINDOWS carries "N: name" lines for the break
+  # action's window-index probe. Unset, list-windows answers nothing.
+  list-windows) [ -n "\${STUB_LIST_WINDOWS:-}" ] && printf '%s\n' "\$STUB_LIST_WINDOWS" ;;
   set-option)
       ses=\$(printf '%s' "\$*" | sed -n 's/.*-t \([^ ]*\) .*/\1/p')
       if printf '%s' "\$*" | grep -q -- '-qu'; then
