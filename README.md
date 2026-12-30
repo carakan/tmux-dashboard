@@ -206,9 +206,11 @@ Above the sidecar sits a stronger first entry for **omp** panes: the **transcrip
 
 A finished turn shows the **done** glyph (`✓`) only for `TMUX_FZF_DONE_SECS` seconds (default 60) after the agent finished work, then reads **ready** (`󰐊`): the finish instant is the sidecar status file's mtime for the exact `done` state, otherwise tmux's `pane_last_output_time` (tmux ≥ 3.8); on older tmux a marker in the renderer cache records the first observation, so the icon still ages out. `done` therefore means "a turn just ended", `ready` means "at the prompt, nothing running".
 
+**Native processes** get the busy spinner too: a pane with no agent whose foreground command is not a shell (`zsh`, `bash`, `sh`, `dash`, `fish`, `ksh`, `mksh`, `csh`, `tcsh`, `nu`, `elvish`, `xonsh`) reads **running** — a pane running `ruby` (e.g. a Homebrew install), `ssh`, `nvim`, `top` … spins exactly like an agent, while a shell at its prompt stays stateless. These panes are not agents: the `agents` contract and the `.status` segment stay agent-only. A pane whose command is `ssh` shows its destination — `ssh macbook` instead of a bare `ssh` — parsed from the ssh process's argv under the pane.
+
 | glyph | meaning |
 | --- | --- |
-| `⣽` yellow | coding agent running (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp): a spinner or `esc to interrupt` in its last output lines that keeps rotating between samples, a fresh exact `working` state from tmux-agent-status, or an open turn in an omp transcript (the adapter) |
+| `⣽` yellow | coding agent running (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp): a spinner or `esc to interrupt` in its last output lines that keeps rotating between samples, a fresh exact `working` state from tmux-agent-status, or an open turn in an omp transcript (the adapter) — or a **native process** running in the pane (any non-shell foreground command) |
 | `⚠` bold red | agent **stuck**: the spinner keeps rotating but the agent's process tree has burned no CPU for `TMUX_FZF_STUCK_SECS` seconds (default 600) — a hung tool call, not a slow one. A fresh exact sidecar state still outranks it |
 | `✓` bold green | agent **done** — a finished turn, shown only for `TMUX_FZF_DONE_SECS` seconds (default 60) after the agent finished work: a fresh exact `done` from tmux-agent-status (aged by its file mtime), a finished turn in an omp transcript (the adapter, aged by the transcript's last write), a frozen spinner remnant, or a pane whose output stopped inside the window (`#{pane_last_output_time}`; on tmux < 3.8 a first-observation marker ages it out). After the window it reads ready |
 | `󰐊` green | agent **ready** — at the prompt, no turn running (formerly *idle*): a pane whose last output is older than the done window, or an inferred no-sign-of-a-turn state that already aged out |
@@ -216,10 +218,10 @@ A finished turn shows the **done** glyph (`✓`) only for `TMUX_FZF_DONE_SECS` s
 | `⏳` cyan | agent on a timed wait that has not expired yet (exact `wait`) |
 | `⏸` dim | agent parked by tmux-agent-status |
 | `✝` red | dead pane (from tmux's `pane_dead`) |
-| *(none)* | plain pane — no state is invented for it |
+| *(none)* | plain shell pane at its prompt — no state is invented for it |
 | `` yellow | the pane you came from — the most recently used pane that is not the current one, or tmux's `{last}` pane when the MRU log is off or empty |
 
-Sessions show aggregate counts (`⣽ 1 ✓ 2 󰐊 3 🔔 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
+Sessions show aggregate counts (`⣽ 1 ✓ 2 󰐊 3 🔔 1`, a space between each glyph and its count) — agents and native busy panes alike, as the glyphs below them show; single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
 
 | variable | default | meaning |
 | --- | --- | --- |
@@ -262,7 +264,7 @@ scripts/mru.sh file [<ns>]   # print the log path
 
 ## Status-bar agent counter
 
-`scripts/.status` prints the per-state totals of every agent pane in the server as a colored segment — `⚠ 1 🔔 1 ⣽ 2 ✓ 1 󰐊 3`, only the states that are present — from the same snapshot the tree uses. Counts lead with the states that need you (stuck, then ask), then the rest. When an agent carries a published detail, the segment leads with the most attention-worthy one's — dimmed after the counts, cut the same way as on the board — so the status bar says what the agent you should look at first actually needs. Reference it from your status line and tmux refreshes it on its own cadence (`status-interval`):
+`scripts/.status` prints the per-state totals of every agent pane in the server as a colored segment — `⚠ 1 🔔 1 ⣽ 2 ✓ 1 󰐊 3`, only the states that are present — from the same snapshot the tree uses. Native busy panes (non-agent foreground commands) are excluded: the segment counts agents only. Counts lead with the states that need you (stuck, then ask), then the rest. When an agent carries a published detail, the segment leads with the most attention-worthy one's — dimmed after the counts, cut the same way as on the board — so the status bar says what the agent you should look at first actually needs. Reference it from your status line and tmux refreshes it on its own cadence (`status-interval`):
 
 ```tmux
 set -g status-right '#($TMUX_FZF_DIR/scripts/.status) %H:%M'

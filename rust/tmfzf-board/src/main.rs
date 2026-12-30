@@ -190,6 +190,12 @@ const AGENT_NAMES: [&str; 13] = [
     "qwen", "droid", "omp", "pi",
 ];
 const LAUNCHERS: [&str; 4] = ["env", "command", "exec", "nohup"];
+// The foreground commands that read as "a shell at its prompt": a
+// non-agent pane running one of these stays stateless, any other
+// non-agent command reads busy (the native running state).
+const SHELL_NAMES: [&str; 12] = [
+    "zsh", "bash", "sh", "dash", "fish", "ksh", "mksh", "csh", "tcsh", "nu", "elvish", "xonsh",
+];
 const BUSY_MARKS: [&str; 41] = [
     // dots / dots2 / dots3, the plugin's own spinner frames, omp's 8-frame
     // set (the four frames after \u{2838} were missing and made an omp turn
@@ -690,6 +696,67 @@ fn subtree_agent(root: &str, ps: &Ps) -> Option<(String, String)> {
     None
 }
 
+/// The first process under (and including) a pane root whose command
+/// basename is ssh — the same BFS order the bash find_ssh uses.
+fn subtree_ssh(root: &str, ps: &Ps) -> Option<String> {
+    let mut q: Vec<String> = vec![root.to_string()];
+    let mut qi = 0;
+    while qi < q.len() {
+        let cur = q[qi].clone();
+        qi += 1;
+        if let Some(a) = ps.args.get(&cur) {
+            // basename of argv[0] only: the entry is the whole command line
+            // ("ssh macbook"), not just the executable
+            let exe = a.split_whitespace().next().unwrap_or("");
+            if base_name(exe) == "ssh" {
+                return Some(cur);
+            }
+        }
+        if let Some(kids) = ps.children.get(&cur) {
+            for k in kids {
+                q.push(k.clone());
+            }
+        }
+    }
+    None
+}
+
+/// The destination of an ssh command line: the first non-option argument.
+/// Value-taking options skip theirs, "--" ends the options, and a bare
+/// "ssh" has none. Mirrors ssh_host in the bash snapshot rewrite.
+fn ssh_destination(args: &str) -> Option<String> {
+    const VALOPT: [&str; 20] = [
+        "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o",
+        "-p", "-Q", "-R", "-S", "-W", "-w",
+    ];
+    let fields: Vec<&str> = args.split(' ').filter(|f| !f.is_empty()).collect();
+    let mut i = 1; // the program name is not a destination
+    while i < fields.len() {
+        let f = fields[i];
+        if f == "--" {
+            return fields.get(i + 1).map(|s| s.to_string());
+        }
+        if f.starts_with('-') {
+            i += if VALOPT.contains(&f) { 2 } else { 1 };
+            continue;
+        }
+        return Some(f.to_string());
+    }
+    None
+}
+
+/// True when a non-agent pane's foreground command reads as busy: the
+/// basename (a leading login-shell dash stripped) that is neither a shell
+/// nor empty. Mirrors the bash state loop's native check.
+fn native_busy(pcmd: &str) -> bool {
+    let b = pcmd.strip_prefix('-').unwrap_or(pcmd);
+    let b = base_name(b);
+    if b.is_empty() {
+        return false;
+    }
+    !SHELL_NAMES.contains(&b.to_ascii_lowercase().as_str())
+}
+
 fn tmux_cmd(args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("tmux").args(args).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -783,7 +850,27 @@ fn now_epoch() -> u64 {
         .unwrap_or(0)
 }
 
+/// One snapshot pass: the labeled blocks the bash half parses back into its
+/// globals, plus the parsed state tables the status segment counts from —
+/// the same source the bash render_status reads, so the two halves cannot
+/// disagree about what a pane is doing.
+struct Snapshot {
+    text: String,
+    /// (pane id, state) per pane that carries a state, in list order.
+    statuses: Vec<(String, String)>,
+    /// pane id -> published detail.
+    details: std::collections::HashMap<String, String>,
+    /// pane ids whose running state came from the native process check: the
+    /// status segment counts agent panes only, so they are skipped there
+    nbusy: Vec<String>,
+}
+
 fn print_snapshot() -> io::Result<()> {
+    print!("{}", build_snapshot()?.text);
+    Ok(())
+}
+
+fn build_snapshot() -> io::Result<Snapshot> {
     let sep = '\x1f';
     let client: Vec<String> = std::env::var("TMUX_FZF_CLIENT_ARG")
         .unwrap_or_default()
@@ -853,8 +940,8 @@ fn print_snapshot() -> io::Result<()> {
         s = sep,
         fmt = fmt
     );
-    let panes_raw = tmux_cmd(&["list-panes", "-a", "-F", &panes_fmt]).unwrap_or_default();
-    let rows: Vec<Vec<String>> = panes_raw
+    let mut panes_raw = tmux_cmd(&["list-panes", "-a", "-F", &panes_fmt]).unwrap_or_default();
+    let mut rows: Vec<Vec<String>> = panes_raw
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| l.split(sep).map(String::from).collect())
@@ -881,6 +968,48 @@ fn print_snapshot() -> io::Result<()> {
             args: Default::default(),
         },
     };
+    // ssh destination label: a pane whose foreground command is ssh shows
+    // "ssh <host>" — the destination parsed from the ssh process under the
+    // pane's root pid in the same ps snapshot. Field 6 carries the label and
+    // the detail's "ssh · " prefix becomes "ssh <host> · ", so every
+    // renderer displays it and never duplicates it. No ssh process or no
+    // destination in its argv keeps the plain "ssh". The PANES block is
+    // rebuilt from the mutated rows so both halves hand out identical rows.
+    {
+        let sep_s = sep.to_string();
+        let mut rewritten = false;
+        for row in &mut rows {
+            if row.len() < 10 {
+                continue;
+            }
+            let bare = row[5].strip_prefix('-').unwrap_or(&row[5]);
+            if base_name(bare) != "ssh" {
+                continue;
+            }
+            let sp = match subtree_ssh(&row[9], &ps) {
+                Some(sp) => sp,
+                None => continue,
+            };
+            let host = match ps.args.get(&sp).and_then(|a| ssh_destination(a)) {
+                Some(h) => h,
+                None => continue,
+            };
+            let lab = format!("ssh {host}");
+            row[5] = lab.clone();
+            if let Some(rest) = row[7].strip_prefix("ssh · ") {
+                row[7] = format!("{lab} · {rest}");
+            }
+            rewritten = true;
+        }
+        if rewritten {
+            let mut raw = String::new();
+            for row in &rows {
+                raw.push_str(&row.join(&sep_s));
+                raw.push('\n');
+            }
+            panes_raw = raw;
+        }
+    }
     let mut agent_rows: Vec<String> = Vec::new();
     let mut agent_roots: std::collections::HashSet<String> = Default::default();
     // root -> agent pid and kind: the stuck check asks the process tree
@@ -920,6 +1049,9 @@ fn print_snapshot() -> io::Result<()> {
         });
     let mut pane_statuses: Vec<String> = Vec::new();
     let mut pane_details: Vec<String> = Vec::new();
+    // the pane ids whose running state came from the native process check:
+    // the agents contract stays agent-only and skips them
+    let mut nbusy: Vec<String> = Vec::new();
     for row in &rows {
         if row.len() < 10 {
             continue;
@@ -930,7 +1062,7 @@ fn print_snapshot() -> io::Result<()> {
         let sess = &row[2];
         let _win = &row[3];
         let _winname = &row[4];
-        let _pcmd = &row[5];
+        let pcmd = &row[5];
         let dead = &row[6];
         let _detail = &row[7];
         let path = &row[8];
@@ -1178,6 +1310,16 @@ fn print_snapshot() -> io::Result<()> {
             } else if matches!(state.as_str(), "running" | "stuck" | "ask") {
                 let _ = std::fs::remove_file(cache_dir.join("finished").join(pid));
             }
+        } else {
+            // Native process state: a pane with no agent whose foreground
+            // command is neither a shell nor empty is busy — ruby, ssh,
+            // nvim, top, less … — and shows the same spinner an agent runs
+            // on. A shell at its prompt stays stateless, as before. The
+            // nbusy list keeps these panes out of the agents contract.
+            if native_busy(pcmd) {
+                state = "running".into();
+                nbusy.push(pid.clone());
+            }
         }
         if !state.is_empty() {
             pane_statuses.push(format!("{pid}{sep}{state}"));
@@ -1272,6 +1414,7 @@ fn print_snapshot() -> io::Result<()> {
         ("STATUS", &pane_statuses),
         ("DETAIL", &pane_details),
         ("GIT", &git_badges),
+        ("NBUSY", &nbusy),
     ] {
         if items.is_empty() {
             continue;
@@ -1283,8 +1426,27 @@ fn print_snapshot() -> io::Result<()> {
             out.push('\n');
         }
     }
-    print!("{out}");
-    Ok(())
+    // the parsed state tables the status segment counts from
+    let statuses: Vec<(String, String)> = pane_statuses
+        .iter()
+        .filter_map(|s| {
+            let p = s.find(sep)?;
+            Some((s[..p].to_string(), s[p + sep.len_utf8()..].to_string()))
+        })
+        .collect();
+    let details: std::collections::HashMap<String, String> = pane_details
+        .iter()
+        .filter_map(|s| {
+            let p = s.find(sep)?;
+            Some((s[..p].to_string(), s[p + sep.len_utf8()..].to_string()))
+        })
+        .collect();
+    Ok(Snapshot {
+        text: out,
+        statuses,
+        details,
+        nbusy,
+    })
 }
 
 // The preview window is narrower than the pane it shows, so a raw capture
@@ -1936,10 +2098,18 @@ fn env_glyph(state: &str, dflt: &str) -> String {
 }
 
 fn print_segment() -> io::Result<()> {
-    let agents = fetch().unwrap_or_default();
+    // The segment counts the snapshot's own state table but stays agent-only:
+    // a native foreground command (nvim, ssh, ruby …) shows its spinner on the
+    // board, not in the status-bar agent counts.
+    let snap = build_snapshot()?;
+    let nbusy: std::collections::HashSet<&str> =
+        snap.nbusy.iter().map(String::as_str).collect();
     let mut n: [usize; 8] = [0; 8];
-    for a in &agents {
-        match a.state.as_str() {
+    for (pid, st) in &snap.statuses {
+        if nbusy.contains(pid.as_str()) {
+            continue;
+        }
+        match st.as_str() {
             "stuck" => n[0] += 1,
             "ask" => n[1] += 1,
             "running" => n[2] += 1,
@@ -1980,15 +2150,15 @@ fn print_segment() -> io::Result<()> {
     const PRIO: [&str; 8] = ["stuck", "ask", "running", "done", "ready", "wait", "parked", "dead"];
     let mut bestp = usize::MAX;
     let mut bestd = "";
-    for a in &agents {
-        if a.detail.is_empty() {
-            continue;
-        }
-        if let Some(pr) = PRIO.iter().position(|s| *s == a.state) {
-            if pr < bestp {
-                bestp = pr;
-                bestd = &a.detail;
-            }
+    for (pid, st) in &snap.statuses {
+        let det = match snap.details.get(pid) {
+            Some(d) if !d.is_empty() => d,
+            _ => continue,
+        };
+        let pr = PRIO.iter().position(|s| *s == st.as_str()).unwrap_or(8);
+        if pr < bestp {
+            bestp = pr;
+            bestd = det;
         }
     }
     if !bestd.is_empty() {
@@ -2307,7 +2477,7 @@ fn self_snapshot() -> Option<Vec<(String, Vec<String>)>> {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
     for line in text.lines() {
-        if line == "PANES" || line == "AGENTS" || line == "STATUS" || line == "DETAIL" || line == "GIT" {
+        if line == "PANES" || line == "AGENTS" || line == "STATUS" || line == "DETAIL" || line == "GIT" || line == "NBUSY" {
             blocks.push((line.to_string(), Vec::new()));
             continue;
         }
@@ -2347,10 +2517,21 @@ fn agents_contract(blocks: &[(String, Vec<String>)]) -> Vec<(String, String, Str
             st.insert(f[0].to_string(), f[1].to_string());
         }
     }
+    // native-busy panes carry a running state but no agent: the contract stays
+    // agent-only, exactly like the bash `agents` mode skips them
+    let mut nbusy: std::collections::HashSet<String> = Default::default();
+    for line in snap_block(blocks, "NBUSY") {
+        for id in line.split_whitespace() {
+            nbusy.insert(id.to_string());
+        }
+    }
     let mut out = Vec::new();
     for line in snap_block(blocks, "PANES") {
         let f: Vec<&str> = line.split(SEPU).collect();
         if f.len() < 10 {
+            continue;
+        }
+        if nbusy.contains(f[0]) {
             continue;
         }
         match st.get(f[0]) {
@@ -3054,6 +3235,40 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
     use ratatui::style::Modifier;
+
+    #[test]
+    fn native_busy_flags_non_shells_and_spares_shells() {
+        // a shell at its prompt (and the empty command) stays stateless
+        assert!(!native_busy("zsh"));
+        assert!(!native_busy("-zsh"));
+        assert!(!native_busy("bash"));
+        assert!(!native_busy("/usr/bin/fish"));
+        assert!(!native_busy(""));
+        // any other foreground command reads busy
+        assert!(native_busy("ruby"));
+        assert!(native_busy("nvim"));
+        assert!(native_busy("htop"));
+        assert!(native_busy("ssh"));
+        // a login-shell dash is stripped before the basename check
+        assert!(native_busy("-ruby"));
+        // the shell test is case-insensitive
+        assert!(!native_busy("ZSH"));
+        assert!(native_busy("Ruby"));
+    }
+
+    #[test]
+    fn ssh_destination_reads_the_first_non_option() {
+        assert_eq!(ssh_destination("ssh macbook").as_deref(), Some("macbook"));
+        assert_eq!(ssh_destination("ssh -p 2222 user@host").as_deref(), Some("user@host"));
+        // value-taking options skip their value; bare flags do not
+        assert_eq!(ssh_destination("ssh -i key user@host").as_deref(), Some("user@host"));
+        assert_eq!(ssh_destination("ssh -v host").as_deref(), Some("host"));
+        // "--" ends the options; the next argument is the destination
+        assert_eq!(ssh_destination("ssh -- host").as_deref(), Some("host"));
+        // a bare ssh (or option-only) has no destination
+        assert_eq!(ssh_destination("ssh"), None);
+        assert_eq!(ssh_destination("ssh -v"), None);
+    }
 
     #[test]
     fn json_scanners_find_values_and_misses() {

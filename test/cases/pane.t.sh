@@ -62,7 +62,7 @@ ops:0.0
 
 # Style: session lines bold with state counts, agent glyphs on agent panes,
 # nothing on plain panes; merge marker on single-pane windows
-assert_contains "session line bold with counts" "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽ 1\033[0m')" "$STDIN"
+assert_contains "session line bold with counts" "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽ 3\033[0m')" "$STDIN"
 assert_contains "ops session shows its counts" \
     "$(printf '\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[32m󰐊 1\033[0m')" "$STDIN"
 assert_contains "running agent pane carries spinner" "claude $(printf '\033[1;33m⣽\033[0m')" "$STDIN"
@@ -71,9 +71,13 @@ assert_contains "ready agent pane renders the ready icon" "claude $(printf '\033
 # one) is marked, so the merge marker is followed by the marker, not the pane
 assert_contains "single-pane window merged with its pane" "$(printf '\033[2m ─ \033[0m\033[1;33m\357\201\240\033[0m htop')" "$STDIN"
 line=$(printf '%s\n' "$STDIN" | grep 'htop')
+[[ "$line" == *"$(printf '\033[1;33m⣽\033[0m')"* ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a non-shell pane shows the busy glyph"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL non-shell pane lost the busy glyph"; }
+line=$(printf '%s\n' "$STDIN" | grep 'zsh')
 [[ "$line" != *"⣽"* && "$line" != *"✓"* && "$line" != *"󰐊"* ]] \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   non-agent pane has no state glyph"; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL non-agent pane got a state glyph"; }
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the shell at its prompt has no state glyph"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the shell pane got a state glyph"; }
 # the capture heuristic publishes no detail: a pane whose state came from
 # the screen shows the glyph and the path, nothing between them
 line=$(printf '%s\n' "$STDIN" | grep 'dev:2.3' | grep 'claude' | head -1)
@@ -274,7 +278,7 @@ stub_fzf_pick "$SANDBOX/fzf-dump-8b"
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN8B=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-8b" | sed 1d)
 assert_contains "session line counts parked panes" \
-    "$(printf '\033[1m▸ dev\033[0m \033[2m⏸ 1\033[0m')" "$STDIN8B"
+    "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽ 2\033[0m \033[2m⏸ 1\033[0m')" "$STDIN8B"
 assert_contains "session line counts timed waits" \
     "$(printf '\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[36m⏳ 1\033[0m')" "$STDIN8B"
 
@@ -312,7 +316,7 @@ rm -rf "$TAS"
 stub_fzf_pick "$SANDBOX/fzf-dump-4"
 "$PWD/scripts/pane.sh" kill >/dev/null 2>&1
 FLAT4=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-4")
-assert_contains "kill uses the flat list" "dev:2.2: htop $(printf '\033[2m· ~/d/authservice [80x24]\033[0m')" "$FLAT4"
+assert_contains "kill uses the flat list" "dev:2.2: htop $(printf '\033[1;33m⣽\033[0m') $(printf '\033[2m· ~/d/authservice [80x24]\033[0m')" "$FLAT4"
 assert_contains "flat list names the wrapped agent" "dev:2.3: claude $(printf '\033[1;33m⣽\033[0m')" "$FLAT4"
 assert_contains "flat list carries the ready state" "ops:0.1: claude $(printf '\033[32m󰐊\033[0m')" "$FLAT4"
 
@@ -321,11 +325,11 @@ assert_contains "flat list carries the ready state" "ops:0.1: claude $(printf '\
 stub_fzf_pick "$SANDBOX/fzf-dump-9"
 TMUX_FZF_PANE_PATH_STYLE=basename "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 line=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-9" | sed 1d | grep 'htop')
-assert_contains "basename style keeps project dir" "htop $(printf '\033[2m· authservice [80x24]\033[0m')" "$line"
+assert_contains "basename style keeps project dir" "htop $(printf '\033[1;33m⣽\033[0m') $(printf '\033[2m· authservice [80x24]\033[0m')" "$line"
 stub_fzf_pick "$SANDBOX/fzf-dump-10"
 TMUX_FZF_PANE_PATH_STYLE=full "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 line=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-10" | sed 1d | grep 'htop')
-assert_contains "full style keeps the verbatim path" "htop $(printf '\033[2m· ~/dev/authservice [80x24]\033[0m')" "$line"
+assert_contains "full style keeps the verbatim path" "htop $(printf '\033[1;33m⣽\033[0m') $(printf '\033[2m· ~/dev/authservice [80x24]\033[0m')" "$line"
 
 # The current pane never becomes a pick row, but its window shows it
 # read-only. When the current pane shares a window with other panes, the

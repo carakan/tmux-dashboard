@@ -145,6 +145,12 @@ case "\$1" in
           # %4's path (field 9) is overridable with STUB_PANE_PATH_4 — the
           # omp adapter cases move it to exercise the session-dir lookup
           row '%4' 'ops:0.0' 'ops' '0' 'w0' 'claude' '0' 'claude · ~/ops [80x24]' "\${STUB_PANE_PATH_4:-~/ops}" '5016' '' '' "\$(last_out 4 "\$now")"
+          # STUB_SSH_PANE adds a pane mid-ssh (root 5017): the ps stub gains
+          # its shell and ssh lines — the ssh command carried by STUB_SSH_CMD
+          # — so the destination-label cases exercise the real argv parse
+          if [ -n "\${STUB_SSH_PANE:-}" ]; then
+              row '%6' 'dev:2.6' 'dev' '6' 'w6' 'ssh' '0' 'ssh · ~/w6 [80x24]' '~/w6' '5017' '' '' "\$(last_out 6 0)"
+          fi
       fi ;;
   capture-pane)
       # Additive search fixture: STUB_PANES_DIR holds per-pane fixture files
@@ -217,6 +223,12 @@ printf '  5031  5012 S vim -O notes.md\n'
 printf '  5041  5021 S rg -n pattern src\n'
 printf '  5042  5022 R esbuild --watch\n'
 printf '    1     0 S /sbin/launchd\n'
+# the ssh fixture pane: a login shell under the pane root, ssh under it —
+# STUB_SSH_CMD carries the ssh command line the label rewrite must parse
+if [ -n "${STUB_SSH_PANE:-}" ]; then
+    printf '  5017  4803 S -zsh\n'
+    printf '  5018  5017 S %s\n' "${STUB_SSH_CMD:-ssh macbook}"
+fi
 PSTUB
     chmod +x "$STUB_BIN/tmux" "$STUB_BIN/ps"
 }
