@@ -29,10 +29,13 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           TMUX_FZF_PREVIEW_FOLLOW TMUX_FZF_CLIENT TMUX_FZF_CLIENT_WIDTH \
           TMUX_FZF_CLIENT_HEIGHT TMUX_FZF_MENU TMUX_FZF_SWITCH_CURRENT \
           TMUX_FZF_ORDER FZF_DEFAULT_OPTS FZF_QUERY \
-          STUB_TMUX_LOG STUB_PANE_ID STUB_LAST STUB_CURRENT STUB_PANES_DIR \
+          STUB_TMUX_LOG STUB_PANE_ID STUB_PANE_VANISHED STUB_LAST STUB_CURRENT \
+          STUB_PANES_DIR STUB_PS_CPU \
           STUB_FZF_PICK_GREP STUB_FZF_PICK1 STUB_FZF_PICK2 STUB_FZF_VERSION \
+          STUB_FZF_APPEND \
           STUB_DM_DEFAULT STUB_LIST_WINDOWS STUB_DEAD_PANES STUB_ALIVE_SESSIONS \
           STUB_FZF_ANSWERS \
+          TMUX_FZF_SEND_FORCE TMUX_FZF_NO_RUST \
           STUB_NEW_PANE STUB_PANE_PID STUB_PANE_PATH STUB_PANE_PATH_4 \
           STUB_SESSION_NAME \
           STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH STUB_LAST_OUT \
@@ -93,7 +96,9 @@ case "\$1" in
             *zoomed_flag*) echo 0 ;;
             *'#{pane_in_mode}'*) echo 0 ;;
             *'#S:#{window_index}.#{pane_index}'*) echo "\${STUB_CURRENT:-dev:2.1}" ;;
-            *'#{pane_id}'*) echo "\${STUB_PANE_ID:-%1}" ;;
+            # STUB_PANE_VANISHED empties the answer: a pane that died
+            # between two probes reads as gone, not as another pane.
+            *'#{pane_id}'*) [ -n "\${STUB_PANE_VANISHED:-}" ] || echo "\${STUB_PANE_ID:-%1}" ;;
             *'#{session_name}:#{window_index}'*)
                 case "\$*" in
                   *"-t %3"*) echo "dev:3" ;;
@@ -264,7 +269,7 @@ cat > "\$stdin_copy"
     echo "  <\${FZF_DEFAULT_OPTS-UNSET}>"
     echo "== STDIN"
     cat "\$stdin_copy"
-} > "$1"
+} | if [ -n "\${STUB_FZF_APPEND:-}" ]; then cat >> "$1"; else cat > "$1"; fi
 if [ -n "\${STUB_FZF_PICK_GREP-}" ]; then
     grep -m1 "\$STUB_FZF_PICK_GREP" "\$stdin_copy"
 else

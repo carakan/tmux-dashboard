@@ -4,7 +4,7 @@
 
 - Manage sessions (switch, new, rename, detach, kill).
 - Manage windows (switch, link, move, swap, rename, kill).
-- Manage panes (switch, break, join, swap, layout, kill, resize). Switch/join show a session ▸ window › pane tree with per-pane agent status.
+- Manage panes (switch, break, join, swap, layout, kill, resize). Switch/join show a session ▸ window › pane tree with per-pane agent status. kill confirms unless every selected target is provably idle — a finished agent, or a shell at its prompt.
 - Jump between agents without the prefix (M-k / M-j); filter the pane tree by agent state; sweep dead panes with one cleanup action.
 - Optional status-bar segment counting every agent by state (⣽ running, ✓ done, 󰺃 ready, 󱠢 needs you).
 - Plan quota (Claude and Codex usage limits), track background tasks, and revive recently-closed agents — all from the menu.
@@ -516,7 +516,7 @@ Every agent pane is one row of the agents contract — id, target, path, kind, s
 
 - **Parent link.** `agent-hub.sh spawn <kind> [directory]` writes `@tmfzf-parent` onto the new pane and records the lineage; `agent-hub.sh graph [pane]` prints who spawned whom. The contract publishes the link, so any picker or script can tell who started an agent.
 - **Orchestrator role.** `agent-hub.sh orchestrator set|clear [pane]` stores `<pane> <agent pid>` in the session option `@tmfzf-orchestrator` — at most one lead per project. The contract validates it against the agent process that still runs on the named pane, so a replacement agent in the same pane never inherits the role, and clearing by a pane that does not hold it changes nothing. `agent-hub.sh list` marks the holder ♛.
-- **Speaking to peers.** `agent-hub.sh list --json` is the machine-readable view of the server (pane, target, path, kind, state, parent, orchestrator, agent pid) for agents and coordination scripts; `send`, `wait`, `focus` and `close` operate on a named peer, and `wait` blocks until the peer stops running or dies.
+- **Speaking to peers.** `agent-hub.sh list --json` is the machine-readable view of the server (pane, target, path, kind, state, parent, orchestrator, agent pid) for agents and coordination scripts; `send`, `wait`, `focus` and `close` operate on a named peer, and `wait` blocks until the peer stops running or dies. `send` is gated on the peer's state: it refuses to type over a question, a stuck turn or a running one unless `TMUX_FZF_SEND_FORCE=1`, and it re-validates the target right before the write, so a peer that died in between takes the text with it.
 
 The contract is also the agent-side convention: name your peers in task text, delegate with `agent-hub.sh spawn`, and report a role change with `orchestrator set` before continuing the work.
 
@@ -604,7 +604,7 @@ bind-key C-a run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-hub.sh list'
 | --- | --- |
 | `list` | one line per live agent pane: id, target, path, kind, state |
 | `state <pane>` | the pane's state — sidecar first, inference otherwise |
-| `send <pane> <text>` | type `text` into the pane and press Enter |
+| `send <pane> <text>` | type `text` into the pane and press Enter — gated on the agents contract: `ask`, `stuck` and `running` refuse unless `TMUX_FZF_SEND_FORCE=1`, and the target is re-validated right before the write |
 | `wait <pane> [secs]` | block until the pane is no longer running (default 900 s) |
 | `spawn <kind> [path]` | start an agent in a new window and record the lineage |
 | `focus` / `close` | focus the agent picker / close the current agent pane |
@@ -620,8 +620,9 @@ Agents can drive it too — a one-liner for your agent instructions:
 
 ```
 You can manage your tmux environment with ~/.tmux/plugins/tmux-fzf/scripts/agent-hub.sh:
-`list` shows live agents, `send <pane> <text>` types into one, `wait <pane>` blocks
-until it is done, `spawn <kind> <path>` starts a new one, `graph` shows who spawned whom.
+`list` shows live agents, `send <pane> <text>` types into one (refusing ask/stuck/running
+unless `TMUX_FZF_SEND_FORCE=1`), `wait <pane>` blocks until it is done,
+`spawn <kind> <path>` starts a new one, `graph` shows who spawned whom.
 ```
 
 # Environment variables
@@ -661,6 +662,7 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_DONE_SECS` | `60` | Seconds a finished turn keeps the done glyph (`✓`) before it turns ready (`󰺃`). The finish instant is the sidecar file's mtime, or tmux's `pane_last_output_time` for inferred finishes. |
 | `TMUX_FZF_COLOR_<STATE>` | bold color per state | A state's color: an ANSI/256 code (`33`) or `#RRGGBB`. The `ask` blink variant is derived by swapping bold for dim, so a re-skinned state keeps pulsing. `native` (`TMUX_FZF_COLOR_NATIVE`, default `34` blue) colors the native process glyph and its session counts. |
 | `TMUX_FZF_STUCK_SECS` | `600` | Seconds the agent's process tree may burn no CPU while its spinner keeps rotating, before the pane reads `⚠` stuck. `0` demotes on the second render; the two samples live in a cache, not a daemon. |
+| `TMUX_FZF_SEND_FORCE` | *(unset)* | `1` lets `agent-hub.sh send` type into a pane whose contract state is `ask`, `stuck` or `running` — without it those states refuse the send. The gate re-runs immediately before the write, so a pane that died in between still refuses. |
 | `TMUX_FZF_MENU_USAGE` | `1` | `1` puts the plan-quota line in the menu header when a provider reports limits; the header is omitted entirely when nobody is logged in. `0` skips the probe. |
 | `TMUX_FZF_QUOTA_TIMEOUT` | `15` | Seconds a quota probe may take; the menu header caps it at `6` so opening the menu never waits on a dead network. |
 | `TMUX_FZF_PANE_STATE` | *(unset)* | Comma-separated agent states the pane tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`); unset shows every state. `ctrl-x` in the switch picker cycles the filter live — see [Filtering by agent state](#filtering-by-agent-state) |

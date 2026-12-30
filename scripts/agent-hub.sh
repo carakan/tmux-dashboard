@@ -9,6 +9,8 @@
 #                                     with parent link, role and agent pid
 #   agent-hub.sh state <pane>           one pane's state (working/ask/ready/…)
 #   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
+#                                     (gated: ask/stuck/running refuse unless
+#                                     TMUX_FZF_SEND_FORCE=1)
 #   agent-hub.sh wait <pane> [secs]     until the pane stops running (or dies)
 #   agent-hub.sh spawn <kind> [path]    launch an agent in a new window, print its pane id
 #   agent-hub.sh focus <pane>           jump to a pane (its window follows)
@@ -109,11 +111,43 @@ cmd_state() {
     esac
 }
 
+# The agents contract is the single source of truth for a pane's state: one
+# line per agent pane — field 1 the pane id, field 5 the state. An empty
+# result means the contract does not carry the pane: it is not a live agent.
+hub_agent_state() { # <pane_id>
+    "$CURRENT_DIR/.pane-render" agents |
+        awk -F "$sep" -v p="$1" '$1 == p { print $5; exit }'
+}
+
 cmd_send() {
     local pane="$1"
     shift
     local text="$*"
     [ -n "$pane" ] && [ -n "$text" ] || hub_die 'usage: agent-hub.sh send <pane> <text>'
+    # The contract is the gate: a pane it does not carry is not a live
+    # agent, and a live agent sitting on a question, a stuck turn or a
+    # running one would be typed over — refuse unless the caller forces.
+    local st
+    st=$(hub_agent_state "$pane")
+    [ -n "$st" ] || hub_die "pane $pane is not a live agent pane"
+    case "$st" in
+        ask|stuck|running)
+            [ "${TMUX_FZF_SEND_FORCE:-0}" = "1" ] || hub_die "refusing to send: $pane is $st"
+            ;;
+    esac
+    # Re-validate the target immediately before writing: the pane must
+    # still answer with its own id — alive, same identity — and the
+    # contract must still carry it. A pane that vanished in between takes
+    # the text with it; nothing is typed.
+    [ "$(tmux display-message -p -t "$pane" '#{pane_id}' 2>/dev/null)" = "$pane" ] \
+        || hub_die "pane $pane vanished before send"
+    st=$(hub_agent_state "$pane")
+    case "$st" in
+        "") hub_die "pane $pane vanished before send" ;;
+        ask|stuck|running)
+            [ "${TMUX_FZF_SEND_FORCE:-0}" = "1" ] || hub_die "refusing to send: $pane is $st"
+            ;;
+    esac
     tmux send-keys -t "$pane" -l -- "$text" && tmux send-keys -t "$pane" Enter
 }
 

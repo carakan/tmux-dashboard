@@ -34,8 +34,12 @@ cat > "$SANDBOX/fzf-stdin.\$n"
     cat "$SANDBOX/fzf-stdin.\$n"
 } >> "$SANDBOX/fzf-log"
 if [ -s "\${STUB_FZF_ANSWERS:-/dev/null}" ]; then
-    ans=\$(head -1 "\$STUB_FZF_ANSWERS")
-    tail -n +2 "\$STUB_FZF_ANSWERS" > "\$STUB_FZF_ANSWERS.tmp" &&
+    # STUB_FZF_ANSWER_LINES pops that many lines per invocation: a multi
+    # target pick answers with every selected line at once, like an fzf -m
+    # pick does. The default pops one line, as before.
+    n_ans=\${STUB_FZF_ANSWER_LINES:-1}
+    ans=\$(head -"\$n_ans" "\$STUB_FZF_ANSWERS")
+    tail -n +"\$((n_ans + 1))" "\$STUB_FZF_ANSWERS" > "\$STUB_FZF_ANSWERS.tmp" &&
         mv "\$STUB_FZF_ANSWERS.tmp" "\$STUB_FZF_ANSWERS"
     printf '%s\n' "\$ans"
 else
@@ -196,6 +200,62 @@ reset
 printf '%s\n[cancel]\n' "$HTOP_LINE" > "$STUB_FZF_ANSWERS"
 run_action "swap cancel" swap
 assert_absent "cancel at the second picker swaps nothing" "swap-pane" "$STUB_TMUX_LOG"
+
+# --- kill: a target that is not provably idle confirms first ---------------
+# The first run lets both pickers fall back to their first line so the case
+# can capture the flat list and lift real rows from it. The pick falls on
+# [current] — the vim pane, a running native process — so the capture run
+# itself exercises the confirm and answers kill at it.
+reset
+run_action "kill flat capture" kill
+FLAT=$(cat "$SANDBOX/fzf-stdin.1")
+CLAUDE_LINE=$(printf '%s\n' "$FLAT" | grep -m1 '^dev:2\.3')
+ZSH_LINE=$(printf '%s\n' "$FLAT" | grep -m1 '^dev:2\.0')
+DONE_LINE=$(printf '%s\n' "$FLAT" | grep -m1 '^ops:0\.0')
+if [ -n "$CLAUDE_LINE" ] && [ -n "$ZSH_LINE" ] && [ -n "$DONE_LINE" ]; then
+    TESTS_PASS=$((TESTS_PASS + 1)); echo "  ok   the kill capture lifted real rows"
+else
+    TESTS_FAIL=$((TESTS_FAIL + 1)); echo "  FAIL the kill capture lifted no rows"
+fi
+
+# A running agent (dev:2.3) confirms; cancel at the confirm kills nothing.
+reset
+printf '%s\n[cancel]\n' "$CLAUDE_LINE" > "$STUB_FZF_ANSWERS"
+run_action "kill running cancel" kill
+assert_eq "the running kill opens a second picker" "2" "$(cat "$SANDBOX/fzf-count")"
+assert_contains "the confirm header counts the panes" "Kill 1 pane(s)?" "$(cat "$SANDBOX/fzf-log")"
+assert_absent "cancel at the confirm kills nothing" "kill-pane" "$STUB_TMUX_LOG"
+
+# The same target with kill at the confirm reaps it.
+reset
+printf '%s\nkill\n' "$CLAUDE_LINE" > "$STUB_FZF_ANSWERS"
+run_action "kill running confirm" kill
+assert_contains "the confirmed kill reaps the pane" "kill-pane -t dev:2.3" "$(cat "$STUB_TMUX_LOG")"
+
+# A finished agent (ops:0.0, done) kills without a word: one picker only.
+reset
+printf '%s\n' "$DONE_LINE" > "$STUB_FZF_ANSWERS"
+run_action "kill done" kill
+assert_eq "the done kill opens one picker" "1" "$(cat "$SANDBOX/fzf-count")"
+assert_contains "the done kill reaps the pane" "kill-pane -t ops:0.0" "$(cat "$STUB_TMUX_LOG")"
+
+# A shell at its prompt (dev:2.0) is idle too: one picker, no confirm.
+reset
+printf '%s\n' "$ZSH_LINE" > "$STUB_FZF_ANSWERS"
+run_action "kill shell" kill
+assert_eq "the shell kill opens one picker" "1" "$(cat "$SANDBOX/fzf-count")"
+assert_contains "the shell kill reaps the pane" "kill-pane -t dev:2.0" "$(cat "$STUB_TMUX_LOG")"
+
+# A mixed selection confirms once for the group: the header counts every
+# target, and one busy pane holds the whole kill. STUB_FZF_ANSWER_LINES
+# answers the first picker with both lines at once, like an fzf -m pick.
+reset
+export STUB_FZF_ANSWER_LINES=2
+printf '%s\n%s\n[cancel]\n' "$DONE_LINE" "$CLAUDE_LINE" > "$STUB_FZF_ANSWERS"
+run_action "kill mixed cancel" kill
+unset STUB_FZF_ANSWER_LINES
+assert_contains "the mixed confirm counts both panes" "Kill 2 pane(s)?" "$(cat "$SANDBOX/fzf-log")"
+assert_absent "the mixed cancel kills nothing" "kill-pane" "$STUB_TMUX_LOG"
 
 # --- break: the pane moves to the highest window index + 1 -----------------
 # The default display format answers "[dev] 2:w2*" and the window list 0/2/3,

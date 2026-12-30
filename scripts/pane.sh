@@ -225,6 +225,73 @@ else
             fi
         fi
     elif [[ "$action" == "kill" ]]; then
+        # A kill reaps panes that may still be working, so it confirms
+        # unless every selected target is provably idle. The state source
+        # is the agents contract — ".pane-render agents", field 2 the
+        # target and field 5 the state — plus the flat list foreground
+        # command for the panes the contract does not carry. A target is
+        # idle when its contract state is done or ready, or when the
+        # contract does not carry it and its foreground command is a shell
+        # at its prompt; everything else — running, stuck, ask, wait,
+        # parked, a busy process, an unknown target — confirms first. The
+        # contract skips dead panes: a dead shell reads as its shell
+        # command and passes, a dead busy pane confirms — the conservative
+        # side, and cleanup.sh reaps the dead without the picker anyway.
+        n_targets=0
+        while IFS= read -r kill_target; do
+            [ -n "$kill_target" ] && n_targets=$((n_targets + 1))
+        done <<< "$target"
+        kill_agents="$("$CURRENT_DIR/.pane-render" agents)"
+        if ! printf '%s\n' "$panes" | kill_agents="$kill_agents" kill_targets="$target" awk -v sep="$sep" '
+            BEGIN {
+                nt = split(ENVIRON["kill_targets"], T, "\n")
+                for (i = 1; i <= nt; i++) if (T[i] != "") sel[T[i]] = 1
+                na = split(ENVIRON["kill_agents"], A, "\n")
+                for (ia = 1; ia <= na; ia++) {
+                    if (A[ia] == "") continue
+                    nf = split(A[ia], F, sep)
+                    if (nf >= 5) st[F[2]] = F[5]
+                }
+                busy = 0
+            }
+            # flat rows read "target: command ...": remember the command of
+            # each selected target, the first row winning
+            {
+                p = index($0, ": ")
+                if (p == 0) next
+                tgt = substr($0, 1, p - 1)
+                if (!(tgt in sel) || (tgt in cmd)) next
+                rest = substr($0, p + 2)
+                c = rest
+                sp = index(c, " ")
+                if (sp > 0) c = substr(c, 1, sp - 1)
+                cmd[tgt] = c
+            }
+            END {
+                for (i = 1; i <= nt; i++) {
+                    t = T[i]
+                    if (t == "") continue
+                    if ((t in st) && (st[t] == "done" || st[t] == "ready")) continue
+                    c = (t in cmd) ? cmd[t] : ""
+                    # normalize the command the way the state engine does:
+                    # no login-shell dash, no path, lower case
+                    sub(/^-/, "", c)
+                    sub(/.*\//, "", c)
+                    if (c ~ /[A-Z]/) c = tolower(c)
+                    if (c == "zsh" || c == "bash" || c == "sh" || c == "dash" ||
+                        c == "fish" || c == "ksh" || c == "mksh" || c == "csh" ||
+                        c == "tcsh" || c == "nu" || c == "elvish" || c == "xonsh") continue
+                    busy = 1
+                }
+                exit busy ? 1 : 0
+            }
+        '; then
+            # The confirmation is a second pick, kill first and cancel last
+            # like every other picker here. Any answer other than kill
+            # aborts with nothing killed.
+            answer=$(printf 'kill\n[cancel]\n' | fzf --header "Kill $n_targets pane(s)?")
+            [[ "$answer" == "kill" ]] || exit 0
+        fi
         echo "$target" | sort -r | xargs -I{} tmux kill-pane -t {}
     elif [[ "$action" == "swap" ]]; then
         panes=$(echo "$panes" | grep -v "^$target")

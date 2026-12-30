@@ -312,9 +312,14 @@ printf '%s\n' "$STDIN8D" | grep -qF "$long_detail" \
 rm -rf "$TAS"
 
 # kill keeps the flat "S:W.P: detail" list (with [current] shortcut); the
-# detail is styled like the tree — dim separator, agent name and state glyph
+# detail is styled like the tree — dim separator, agent name and state glyph.
+# The pick falls on [current] — the vim pane, a running native process — so
+# the kill confirms; STUB_FZF_APPEND keeps both pickers' dumps in one file
+# and the confirmation stub answers kill, so the dispatch still runs.
 stub_fzf_pick "$SANDBOX/fzf-dump-4"
+export STUB_FZF_APPEND=1
 "$PWD/scripts/pane.sh" kill >/dev/null 2>&1
+unset STUB_FZF_APPEND
 FLAT4=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-4")
 assert_contains "kill uses the flat list" "dev:2.2: htop $(printf '\033[34m\033[0m') $(printf '\033[2m· ~/d/authservice [80x24]\033[0m')" "$FLAT4"
 assert_contains "flat list names the wrapped agent" "dev:2.3: claude $(printf '\033[1;33m⣽\033[0m')" "$FLAT4"
