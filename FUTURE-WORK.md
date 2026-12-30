@@ -309,3 +309,204 @@ static list plus free input beats a per-CLI probe this repo cannot keep
 current), SSH connections (this repo is one tmux server by definition), the
 computer-stats footer (the board already carries live state), and theme
 symbol modes (the glyph table already re-skins every mark).
+
+## From nicknisi/fleet — candidate features (evaluated, undecided)
+
+A shallow clone of `https://github.com/nicknisi/fleet` (v0.33.0): a
+single-binary Bun/TypeScript dashboard for agent sessions in tmux. Its state comes from
+event hooks — a Claude Code plugin with five events (`hooks/hooks.json`)
+plus Codex and pi installers write per-pane `.status` and
+`.events.jsonl` files — which a three-layer engine fuses with pane
+scraping into a seven-state model feeding a TUI dashboard, a persistent
+client-following sidebar, a popup, and a clickable second status row. The
+architecture differs from this repo everywhere — a compiled binary and
+hook-pushed state versus bash plus an optional Rust board and fzf pickers
+deriving state from sidecars, transcripts and capture — but the feature
+overlap is large. What it overlaps this repo already carries — do not
+rebuild: the agent list and its states including done/ready
+(`scripts/.pane-render`), the sidebar (`scripts/agent-hub.sh:198`), the
+popup preview (`scripts/.preview-full:54`), the status segment
+(`scripts/.status`), hook-less process-table discovery — thirteen agent
+kinds at `scripts/.pane-render:756`, more than fleet's ten
+(`src/agents/discovery.blood:209`) — NO_COLOR (`scripts/.envs:105`),
+revive of dead agent panes (`main.tmux:66`, `scripts/revive.sh`), and MRU
+ordering (`scripts/mru.sh`). What follows is what fleet has and this repo
+does not, ordered by value per cost. All ten are proposals, not decisions.
+
+1. **Pane-title state hints.** Fleet's detection manifests carry title
+   rules matched against `#{pane_title}`: Codex's `Action Required`
+   retitles read permit and a braille title prefix reads busy, and since
+   the title rides the fast `list-panes` cycle it lands in ~500ms without
+   a scrape (README "Hook-less agents", "Three-Layer State Engine"). This
+   repo never reads `#{pane_title}` — no hit in `scripts/.pane-render` or
+   the Rust board — so a CLI that signals by retitling is caught only by
+   the slower capture path. Where it lands: add `#{pane_title}` to the
+   pane-list fetch and map known title patterns to ask/running hints that
+   expire exactly like the sidecar hints do
+   (`scripts/.pane-render:284`). Cost: small. Recommendation: later.
+   **Open** — not implemented.
+
+2. **State-gated send and kill with target revalidation.** Fleet's send
+   refuses sessions sitting on a permission prompt, a question or dead,
+   rechecks the target's identity, lifecycle and screen at submission and
+   retains the draft on failure (`src/cli/send.blood:31`, README "Send
+   Mode"); kill reaps only finished, idle or dead panes and cancels when
+   the confirmed target disappeared or respawned (README "Kill Session").
+   Here `agent-hub.sh send` types whatever it is handed
+   (`scripts/agent-hub.sh:112`) and the pane picker's kill acts with no
+   state check and no confirm (`scripts/pane.sh:64`). Where it lands:
+   `cmd_send` consults `cmd_state` first — refuse on ask/stuck/running
+   with a `TMUX_FZF_SEND_FORCE=1` override so orchestration scripts keep
+   working — and the picker's kill confirms on any non-done state.
+   Cost: small. Recommendation: later. **Open** — not implemented.
+
+3. **Urgency-ordered agent navigation.** Fleet's `n` / `fleet next`
+   sorts the needs-attention agents by state rank — permit, then question,
+   then ready — and cycles through them from the current pane
+   (`src/cli/next.blood:4`). Here `M-j`/`M-k` cycle agents in the server's
+   own pane order (`scripts/agent-nav.sh:1`), so the most-stuck agent is
+   as many hops away as the quietest; the attention rank the segment
+   already uses (`scripts/.pane-render:1616`) is not applied to
+   navigation. Where it lands: order `agent-nav.sh`'s candidate list by
+   that rank, or add an `agent-hub.sh next` that jumps to the most urgent
+   unvisited agent, leaving the M-j/M-k pair spatial. Cost: small.
+   Recommendation: later. **Open** — not implemented.
+
+4. **Acknowledge: looking at an agent clears its attention.** A fleet
+   ready agent drops to idle the moment you see it — by switching to it,
+   clicking its dashboard row or status chip, reaching the pane through
+   tmux itself (a `pane-focus-in` hook), `fleet ack`, or the `✕ clear`
+   chip that dismisses every ready agent at once — and an `Acknowledged`
+   event stops a lagging hook re-asserting ready
+   (`src/state/acknowledge.blood:8`, README "Acknowledge"). Nothing here
+   acknowledges: done becomes ready purely on a timer
+   (`TMUX_FZF_DONE_SECS`, `scripts/.pane-render:508`) and a pane you have
+   already looked at keeps counting until the window lapses. Where it
+   lands: the `after-select-pane` hook already fires on every focus
+   (`main.tmux:56`); have it touch a per-pane ack cache that the tree,
+   segment and board honour like parked expiry. Cost: small-to-medium.
+   Recommendation: later. **Open** — not implemented.
+
+5. **A scriptable observation contract.** Fleet's observe verbs (`list`,
+   `status --json`, `watch --jsonl`, `capture`, `wait`) are a stable
+   read-only surface: one selector grammar (`%pane`, `@window`,
+   `session:win`, `session`) across all of them, a versioned JSON
+   envelope with explicit outcomes (ok, no_agents, no_match, ambiguous,
+   stale_data, tmux_unavailable), numeric exit codes including 124 on
+   `wait` timeout, and `wait --state X --any --timeout` blocking on a
+   predicate across several targets (README "Scripting & JSON API"). Here
+   `agent-hub.sh list/state` are human text, the snapshot is TSV, and
+   `cmd_wait` blocks a single pane until it is not running and exits 1 on
+   timeout (`scripts/agent-hub.sh:120`). Where it lands: `--json` on
+   `state`/`list` printed with pure bash (this repo adds no jq
+   dependency), `cmd_wait` widened with state predicates and multiple
+   targets exiting 124 on timeout, and a watch loop diffing sidecar mtimes
+   into change lines. Cost: medium. Recommendation: later.
+   **Open** — not implemented.
+
+6. **Provenance: why this state.** Fleet's `d` overlay (and
+   `fleet explain`) prints the fused decision — hook, discovery and scrape
+   candidates with their ages, the winning source, the matched rule id,
+   decision timestamps, whether the working timeout fired — rendered from
+   the last refresh without re-scraping (README "Keybindings"). This
+   repo's inference stack is deeper — sidecar precedence
+   (`scripts/.pane-render:1021`), the transcript adapter, the capture
+   heuristic, CPU-judged stuck (`scripts/.pane-render:1106`) — but the
+   only user-visible trace is `TMUX_FZF_DBG_STUCK`; when the segment says
+   stuck or ask, nothing says which layer decided. Where it lands:
+   `agent-hub.sh why <pane>` printing the decision path — which layer won,
+   the sidecar mtime and its expiry, the last transcript event, the CPU
+   samples the stuck check already caches (`scripts/.pane-render:929`).
+   Cost: medium. Recommendation: later. **Open** — not implemented.
+
+7. **Clickable status entries.** Fleet's status row binds
+   `MouseDown1Status` and `MouseDown3Status` in the root table to
+   `fleet switch` / `fleet ack`, using tmux's `#{mouse_status_range}` to
+   know which chip was hit — left-click jumps to the agent, right-click
+   acknowledges it in place, a `✕ clear` chip dismisses every ready chip
+   and a `☰` button opens the sidebar (`src/cli/statusline.blood:51`,
+   README "Tmux Status Bar Integration"). This repo's segment is plain
+   text with no mouse binding anywhere in `scripts/` or `main.tmux`. Where
+   it lands: guarded root `MouseDown1Status`/`MouseDown3Status` bindings
+   that resolve `#{mouse_status_range}` against the segment's own layout
+   and jump or ack the matching pane. Cost: medium. Recommendation:
+   later. **Open** — not implemented.
+
+8. **Repo grouping of sibling worktrees.** Fleet's `g` toggles a view
+   grouping agents that share a git common dir under one repo header
+   instead of by tmux session, keeping the cursor stable across the
+   regroup (`src/state/repo_groups.blood`); the JSON git object carries
+   `repoId` and `repoSiblingCount` for the same data (README "Scripting &
+   JSON API"). Here git badges are per pane — branch and dirtiness from a
+   per-repo cached git call (`scripts/.pane-render:1170`) — and the tree
+   groups by session and window only, so a worktree fleet reads as
+   unrelated rows. Where it lands: an optional grouping key on the tree
+   and the board keyed on the git common dir, reusing the per-repo cache;
+   it shares its data source with the open collision entry (15 above).
+   Cost: medium. Recommendation: later. **Open** — not implemented.
+
+9. **Listening ports per agent.** Fleet runs `lsof` per pane pid on its
+   slow tick and shows a `⌁3000` chip in the preview
+   (`src/state/refresh.blood:212`, README "Preview Pane"). Nothing here
+   maps a pane to the port it serves. Where it lands: one `lsof` per
+   unique pane pid on the slow path only, surfaced in the preview header
+   or the agents contract's detail field. Cost: small. Recommendation:
+   later. **Open** — not implemented.
+
+10. **User-tunable detection rules.** Fleet ships each agent class's
+    screen rules as an ordered first-match-wins manifest and lets a user
+    drop `~/.config/fleet/detection/<agent>.json` that inherits a
+    built-in via `extends` and applies append/replace/disable operations
+    keyed on stable rule ids; a bad regex warns and is dropped, detection
+    never throws (README "Custom detection", `src/state/detection.blood`).
+    This repo's capture heuristic is hard-coded bash — the `TMUX_FZF_*`
+    knobs re-skin glyphs and colours but no rule is editable. Where it
+    lands: an optional rules file consulted by the capture fallback layer,
+    append/disable by id, parsed with awk so no jq dependency. Cost:
+    medium. Recommendation: later, and only once an undetected pattern
+    actually shows up in issues. **Open** — not implemented.
+
+Skipped outright, with reasons: the Bun single-binary rewrite and
+marketplace install (architecture, not a feature — this repo is bash plus
+an optional Rust board with a `TMUX_FZF_NO_RUST` fallback, wired by TPM);
+the per-CLI hook installers (`fleet install`, `install codex`,
+`install pi` — this repo installs no hooks into CLIs; the open
+hook-pushed-state entry (8 above) is where fleet's `hooks/` would land,
+and its five-event set, atomic status writes (`hooks/lib.sh:31`), the
+`stop_reason` tool_use/end_turn split (`hooks/stop.sh:11`) and the
+notification sub-type split (`hooks/notification.sh:19`) are reference
+material for that entry, not a feature of their own); hook-less discovery
+(already here and broader — thirteen agent kinds at
+`scripts/.pane-render:756` against fleet's ten at
+`src/agents/discovery.blood:209`, found by a process-tree walk with no
+manifest to maintain); the sidebar, popup and status row (covered by
+`scripts/agent-hub.sh:198`, `scripts/.preview-full:54` and
+`scripts/.status`; fleet's client-following sidebar and sub-48-column
+reflow are refinements, and `.envs` already adapts the picker layout to
+the invoking client's geometry, `main.tmux:36`); the header summary strip
+(the segment is the same per-state counts, `scripts/.status:1`); the
+three-minute working timeout (a wall-clock version of the CPU-judged
+stuck check at `scripts/.pane-render:1106`, which is strictly sharper);
+auto dark/light theme (already an open entry in the paneboard UI pass —
+fleet's only new datum is that on macOS
+`defaults read -g AppleInterfaceStyle` (`src/terminal/theme.blood:387`)
+reads the system appearance with no OSC round trip, the exact blocker that
+entry recorded); the notification refinements — silent toasts,
+focused-pane suppression, once-per-transition re-arm, `@fleet_bell` off
+by default (inputs to wainmann entry 6 and paneboard entry 19 above, not
+new features); agent and session naming (entry 5 above is open and
+`scripts/agent-hub.sh:432` already derives a window name via `claude -p`;
+fleet's `R` rename and auto-name detail column add nothing beyond it);
+passthrough mode (the same gap as wainmann entry 3 above — answering
+without attaching — and fleet's LIVE keystroke echo is a richer take on
+it; the command-prompt shape is this repo's grain); orphan status-file
+reconcile (`fleet reconcile` — sidecar expiry already neutralises orphans
+at `scripts/.pane-render:284` and `scripts/cleanup.sh` sweeps dead panes
+and empty sessions; what is left is disk hygiene, not correctness); a
+doctor command (the wiring is self-healing — per-event hook guards at
+`main.tmux:56` — and every failure mode is visible: a missing segment, an
+unbuilt board); a theme palette file (the `TMUX_FZF_COLOR_*` and
+`TMUX_FZF_GLYPH_*` table re-skins every role); NO_COLOR (honoured at
+`scripts/.envs:105`); and the empty-state distinctions, scroll indicators,
+hover underlines and spinner animation (fzf and the board already carry
+them, or they are chrome this repo's pickers do not have).
