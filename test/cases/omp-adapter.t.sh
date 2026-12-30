@@ -49,7 +49,7 @@ OMPDIR="$HOME/.omp/agent/sessions/~-ops"
 T="$OMPDIR/t.jsonl"
 
 # the glyphs as the tree renders them (state colors, blink parity 0)
-ASK=$'\033[1;31m🔔\033[0m'
+ASK=$'\033[1;31m󱠢\033[0m'
 RUN=$'\033[1;33m⣽\033[0m'
 DONE=$'\033[1;32m✓\033[0m'
 READY=$'\033[32m󰺃\033[0m'

@@ -587,7 +587,7 @@ resolve_styles() {
     G_RUN="${TMUX_FZF_GLYPH_RUNNING:-}"
     G_DONE="${TMUX_FZF_GLYPH_DONE:-✓}"
     G_READY="${TMUX_FZF_GLYPH_READY:-󰺃}"
-    G_ASK="${TMUX_FZF_GLYPH_ASK:-🔔}"
+    G_ASK="${TMUX_FZF_GLYPH_ASK:-󱠢}"
     G_WAIT="${TMUX_FZF_GLYPH_WAIT:-⏳}"
     G_PARKED="${TMUX_FZF_GLYPH_PARKED:-⏸}"
     G_DEAD="${TMUX_FZF_GLYPH_DEAD:-✝}"
@@ -1556,7 +1556,7 @@ render_legend() {
     [[ "$states" == *" native "* ]] && legend+="$C_NATIVE$G_NATIVE$RSTB native  "
     [[ "$states" == *" done "* ]] && legend+="$C_DONE$G_DONE$RSTB done  "
     [[ "$states" == *" ready "* ]] && legend+="$C_READY$G_READY$RSTB ready  "
-    [[ "$states" == *" ask "* ]] && legend+="$C_ASK$G_ASK$RSTB waiting  "
+    [[ "$states" == *" ask "* ]] && legend+="$C_ASK$G_ASK$RSTB needs you  "
     [[ "$states" == *" wait "* ]] && legend+="$C_WAIT$G_WAIT$RSTB timer  "
     [[ "$states" == *" parked "* ]] && legend+="$C_PARKED$G_PARKED$RSTB parked  "
     [[ "$states" == *" dead "* ]] && legend+="$C_DEAD$G_DEAD$RSTB dead  "
@@ -1570,8 +1570,8 @@ render_legend() {
 # order. Read-only: the same snapshot the tree uses, no picker involved.
 render_status() {
     # The status bar pulses the attention glyph: a counter in the user cache
-    # flips parity on every refresh, so the bell alternates bold and dim at
-    # the status-interval cadence instead of sitting there lit forever.
+    # flips parity on every refresh, so the needs-you glyph alternates bold
+    # and dim at the status-interval cadence instead of sitting there lit.
     local spin_f="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/seg-spin" n=0
     mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf" 2>/dev/null
     if [[ -f "$spin_f" ]]; then read -r n < "$spin_f" 2>/dev/null; fi

@@ -39,8 +39,8 @@ mkdir -p "$TAS/panes"
 : > "$TAS/panes/dev_%0.agent"
 printf 'ask\n' > "$TAS/panes/dev_%0.status"
 rm -rf "$TMUX_FZF_PANE_CACHE"; mkdir -p "$TMUX_FZF_PANE_CACHE"   # fresh spin counter
-bold=$(printf '\033[1;31m🔔')
-dim=$(printf '\033[2;31m🔔')
+bold=$(printf '\033[1;31m󱠢')
+dim=$(printf '\033[2;31m󱠢')
 r1=$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
 if [[ "$r1" == *"$bold"* ]]; then
     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   ask state renders the bold glyph"
@@ -59,6 +59,18 @@ if [[ "$t2" == *"$bold"* ]]; then
 else
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the pulse never returned"
 fi
+# the legend names the ask state "needs you" (the wire name stays ask), and
+# TMUX_FZF_GLYPH_ASK still re-skins the glyph wherever it is drawn
+hdr=$("$REPO_ROOT/scripts/.pane-render" header 2>/dev/null)
+assert_contains "the legend labels the ask state needs you" \
+    "$(printf '\033[1;31m')󱠢$(printf '\033[0m') needs you" "$hdr"
+out=$(TMUX_FZF_GLYPH_ASK='*' "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null)
+case "$out" in
+    *$'\033[1;31m*'* | *$'\033[2;31m*'*)
+        TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   TMUX_FZF_GLYPH_ASK re-skins the ask glyph" ;;
+    *)
+        TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL TMUX_FZF_GLYPH_ASK did not re-skin the ask glyph" ;;
+esac
 rm -rf "$TAS"
 
 # --- git branch and dirty badge ----------------------------------------------

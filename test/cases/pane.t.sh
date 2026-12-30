@@ -195,9 +195,9 @@ printf 'ask\n' > "$TAS/panes/ops_%5.status"    # %5's capture has no spinner, so
 printf 'done\n' > "$TAS/panes/dev_%3.status"   # %3's capture shows a spinner - the spinner wins
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN5=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-5" | sed 1d)
-# the bell pulses bold or dim depending on the blink parity at this render,
-# so the assertion accepts either phase
-if [[ "$STDIN5" == *$'\033[1;31m🔔'* || "$STDIN5" == *$'\033[2;31m🔔'* ]]; then
+# the needs-you glyph pulses bold or dim depending on the blink parity at
+# this render, so the assertion accepts either phase
+if [[ "$STDIN5" == *$'\033[1;31m󱠢'* || "$STDIN5" == *$'\033[2;31m󱠢'* ]]; then
     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   sidecar ask state rendered"
 else
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL sidecar ask state not rendered"
@@ -221,8 +221,8 @@ else
     status_fresh "$oldf" && r2=fresh
     echo "         sf: freshf=$r1 oldf=$r2 dater=$(date -r "$freshf" +%s 2>&1 | head -1)"
 fi
-if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m🔔 1\033[0m'* ]] \
-    || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m🔔 1\033[0m'* ]]; then
+if [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[1;31m󱠢 1\033[0m'* ]] \
+    || [[ "$STDIN5" == *$'\033[1m▸ ops\033[0m \033[1;32m✓ 1\033[0m \033[2;31m󱠢 1\033[0m'* ]]; then
     TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   ops session counts the ask"
 else
     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL ops session does not count the ask"
@@ -363,7 +363,7 @@ printf '%s\n' "$STDIN12" | cut -d"$sep" -f1 | grep -qx "\[cancel\]" \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL cancel target carries styling"; }
 # …and only the states on screen: nothing waits, asks or is parked here, so
 # those glyphs must not appear in the header either
-grep -q '⏳\|🔔\|⏸' <<< "$ARGV12" \
+grep -q '⏳\|󱠢\|⏸' <<< "$ARGV12" \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL legend shows a state that is not on screen"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   legend shows only states on screen"; }
 

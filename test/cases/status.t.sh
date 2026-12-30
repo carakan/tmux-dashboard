@@ -46,7 +46,7 @@ printf 'ask\n' > "$TAS/panes/ops_%5.status"
 touch -t "$old" "$TAS/panes/ops_%5.status"
 out4=$("$REPO_ROOT/scripts/.status")
 case "$out4" in
-    *'🔔'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned the pane" ;;
+    *'󱠢'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned the pane" ;;
     *'󰺃'*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale ask falls back to inference" ;;
     *)     TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL stale ask neither pinned nor fell back" ;;
 esac
@@ -57,24 +57,24 @@ touch -t "$old" "$TAS/panes/dev_%3.status"
 rm -f "$TAS/panes/ops_%5.status"
 out4b=$("$REPO_ROOT/scripts/.status")
 case "$out4b" in
-    *'🔔'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned a working pane" ;;
+    *'󱠢'*) TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask pinned a working pane" ;;
     *'⣽ 1'*) TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale ask yields the spinner on a working pane" ;;
     *)      TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale ask lost the spinner too" ;;
 esac
 rm -f "$TAS/panes/dev_%3.status"
 printf 'ask\n' > "$TAS/panes/ops_%5.status"
-# the bell pulses: two consecutive refreshes alternate bold and dim, so the
-# status bar never sits there lit forever; the count is the same in both
+# the needs-you glyph pulses: two consecutive refreshes alternate bold and
+# dim, so the status bar never sits there lit forever; the count is the same
 out5=$("$REPO_ROOT/scripts/.status")
 out6=$("$REPO_ROOT/scripts/.status")
-assert_contains "a fresh ask still counts" "🔔 1" "$out5$out6"
+assert_contains "a fresh ask still counts" "󱠢 1" "$out5$out6"
 bold=; dim=
-case "$out5$out6" in *$'\033[1;31m🔔'*) bold=1 ;; esac
-case "$out5$out6" in *$'\033[2;31m🔔'*) dim=1 ;; esac
+case "$out5$out6" in *$'\033[1;31m󱠢'*) bold=1 ;; esac
+case "$out5$out6" in *$'\033[2;31m󱠢'*) dim=1 ;; esac
 if [ -n "$bold" ] && [ -n "$dim" ]; then
-    TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the bell pulses bold and dim"
+    TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the needs-you glyph pulses bold and dim"
 else
-    TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the bell does not pulse"
+    TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the needs-you glyph does not pulse"
 fi
 
 # --- stuck: idle CPU over a rotating spinner leads the segment; moving CPU

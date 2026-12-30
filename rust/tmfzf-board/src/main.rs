@@ -2167,7 +2167,7 @@ fn state_style(state: &str, tick: u64) -> (String, Style) {
         "ask" => {
             let lit = (tick / 4) % 2 == 0;
             (
-                "\u{1f514}".into(),
+                "\u{f1822}".into(),
                 Style::default().fg(Color::Red)
                     .add_modifier(if lit { Modifier::BOLD } else { Modifier::DIM }),
             )
@@ -2400,7 +2400,7 @@ fn print_segment() -> io::Result<()> {
     const STATES: [&str; 8] = ["STUCK", "ASK", "RUNNING", "DONE", "READY", "WAIT", "PARKED", "DEAD"];
     const DFLTC: [&str; 8] = ["1;31", "1;31", "1;33", "1;32", "32", "36", "2", "2;31"];
     // G_RUN empty means "the live spinner frame", which the segment pins to ⣽.
-    const DFLTG: [&str; 8] = ["\u{26a0}", "\u{1f514}", "\u{28fd}", "✓", "\u{f0e83}", "⏳", "⏸", "✝"];
+    const DFLTG: [&str; 8] = ["\u{26a0}", "\u{f1822}", "\u{28fd}", "✓", "\u{f0e83}", "⏳", "⏸", "✝"];
     let mut out = String::new();
     let pulse = seg_spin_parity();
     for (i, st) in STATES.iter().enumerate() {
@@ -2410,7 +2410,7 @@ fn print_segment() -> io::Result<()> {
         let glyph = env_glyph(st, DFLTG[i]);
         let glyph = if i == 2 && glyph.is_empty() { "\u{28fd}".to_string() } else { glyph };
         // the attention state pulses: bold on one pulse, dim on the next,
-        // so the bell on the status bar never sits there lit forever
+        // so the needs-you glyph on the status bar never sits there lit forever
         let color = if i == 1 && pulse == 1 { "2;31" } else { DFLTC[i] };
         out.push_str(&env_style(st, color));
         out.push_str(&glyph);
@@ -4010,7 +4010,7 @@ mod tests {
     fn ask_blink_alternates_on_the_four_tick_phase() {
         let lit = state_style("ask", 0);
         let dim = state_style("ask", 4);
-        assert_eq!(lit.0, "\u{1f514}");
+        assert_eq!(lit.0, "\u{f1822}");
         assert_eq!(lit.1.fg, Some(ratatui::style::Color::Red));
         assert!(lit.1.add_modifier.contains(Modifier::BOLD));
         assert!(dim.1.add_modifier.contains(Modifier::DIM));
