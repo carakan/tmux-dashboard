@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Structured decision scanner (P0-10A): reads a tmux-agent-status
+# .decision JSON file and prints one line
+#
+#   id<US>question<US>risk<US>label1<US>send1<US>label2<US>send2...
+#
+# (unit separator \037). JSON:
+#   {"id":"...","question":"...","options":[{"label":"...","send":"..."}],"risk":"low|medium|high"}
+# send defaults to label, risk defaults to medium (unknown -> medium).
+# A missing file, malformed JSON, an empty question or zero options exit 1.
+exec awk '
+BEGIN { US = sprintf("%c", 31) }
+function ws(   c) {
+    while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == " " || c == "\t" || c == "\r" || c == "\n") i++
+        else break
+    }
+}
+function str(   c, nc) {
+    i++
+    V = ""
+    while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "\\") {
+            i++; nc = substr(s, i, 1)
+            if (nc == "n" || nc == "r" || nc == "t") V = V " "
+            else V = V nc
+            i++; continue
+        }
+        if (c == "\"") { i++; break }
+        V = V c
+        i++
+    }
+    return V
+}
+function skipval(   c, d) {
+    ws()
+    c = substr(s, i, 1)
+    if (c == "\"") { str(); return }
+    if (c == "{" || c == "[") {
+        d = 0
+        while (i <= n) {
+            c = substr(s, i, 1)
+            if (c == "\"") { str(); continue }
+            if (c == "{" || c == "[") d++
+            else if (c == "}" || c == "]") {
+                d--
+                if (d == 0) { i++; return }
+            }
+            i++
+        }
+        return
+    }
+    while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == " " || c == "\t" || c == "\r" || c == "\n" || c == "," || c == "}" || c == "]") break
+        i++
+    }
+}
+{ s = s $0 "\n" }
+END {
+    n = length(s)
+    i = index(s, "{")
+    if (i == 0) exit 1
+    i++
+    id = ""; q = ""; risk = ""; nopt = 0
+    while (i <= n) {
+        ws()
+        c = substr(s, i, 1)
+        if (c == "}") break
+        if (c == ",") { i++; continue }
+        if (c != "\"") break
+        k = str()
+        ws()
+        if (substr(s, i, 1) == ":") i++
+        ws()
+        if (k == "id") { id = str() }
+        else if (k == "question") { q = str() }
+        else if (k == "risk") { risk = str() }
+        else if (k == "options") {
+            if (substr(s, i, 1) != "[") { skipval() }
+            else {
+                i++
+                while (i <= n) {
+                    ws()
+                    c = substr(s, i, 1)
+                    if (c == "]") { i++; break }
+                    if (c == ",") { i++; continue }
+                    if (c != "{") { skipval(); continue }
+                    i++
+                    label = ""; send = ""; haslabel = 0
+                    while (i <= n) {
+                        ws()
+                        c = substr(s, i, 1)
+                        if (c == "}") { i++; break }
+                        if (c == ",") { i++; continue }
+                        if (c != "\"") { skipval(); continue }
+                        ok = str()
+                        ws()
+                        if (substr(s, i, 1) == ":") i++
+                        ws()
+                        if (ok == "label") { label = str(); haslabel = 1 }
+                        else if (ok == "send") { send = str() }
+                        else skipval()
+                    }
+                    if (haslabel && label != "") {
+                        if (send == "") send = label
+                        nopt++
+                        ol[nopt] = label
+                        os[nopt] = send
+                    }
+                }
+            }
+        }
+        else skipval()
+    }
+    if (q == "" || nopt == 0) exit 1
+    if (risk != "low" && risk != "high") risk = "medium"
+    line = id US q US risk
+    for (k = 1; k <= nopt; k++) line = line US ol[k] US os[k]
+    print line
+}' "$1"

@@ -299,6 +299,39 @@ The bash sidebar watch loop prints the newest unread completion under its
 header (`✓ <kind> in <session> finished <age> — <detail>`), so a completion
 off screen is still visible while the sidebar is open.
 
+### Structured decisions
+
+An agent that can ask with options writes a `.decision` JSON sidecar next to
+its status file — `${HOME}/.cache/tmux-agent-status/panes/<session>_<pane>.decision`:
+
+```json
+{"id":"call_q1","question":"Push to main?","risk":"high",
+ "options":[{"label":"Yes, push","send":"y"},{"label":"Open a PR","send":"n"}]}
+```
+
+While the file is fresh (within `TMUX_FZF_STATUS_TTL`), the pane reads as the
+needs-you state (`󱠢`) with the question as its published detail, outranking the
+status sidecar, the omp transcript adapter, the title hint and the capture
+heuristic (snooze still pins the session to parked, and an ack clears the
+attention while leaving the decision open). `send` defaults to the label;
+`risk` is `low`, `medium` (default) or `high`.
+
+The **`decisions`** menu entry (default `TMUX_FZF_ORDER`, after `inbox`) lists
+the open decisions, then the chosen one's numbered options; picking one
+answers it. The shell side:
+
+```
+agent-hub.sh decision list             # pane<US>id<US>risk<US>question
+agent-hub.sh decision show <pane>      # question, risk, numbered options
+agent-hub.sh decision answer <pane> <n>  # type option n's text + Enter, log, ack, remove
+agent-hub.sh decision clear <pane>     # drop the decision unsent
+```
+
+Answering sends the option's `send` text and Enter to the pane, appends a
+`<epoch><US><pane><US><id><US><risk><US><label>` line to
+`${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/decisions.log`, writes an ack (attention
+clears) and removes the decision file.
+
 ## MRU pane ordering
 
 The tree is ordered by **hierarchical MRU**: the most recently used pane pulls its window to the top of its session and its session to the top of the list; inside a group, index order rules. The list reads like Alt-Tab at every level.
@@ -699,6 +732,7 @@ bind-key C-a run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-hub.sh list'
 | `why [pane]` | one pane's state decision provenance — the winning layer, the sidecar and transcript ages, the capture and CPU evidence, one `key: value` line per fact (no argument: the current pane) |
 | `ack [pane\|all]` | record that you looked at the pane (no argument: the current one) — its needs-you/done attention clears until new evidence arrives; `all` acknowledges every ask/done pane at once |
 | `inbox [clear [pane\|all]\|count]` | unread completions: list them, clear one or all, or print the count — the persistent done inbox (see [Unread-completion inbox](#unread-completion-inbox)) |
+| `decision list\|show <pane>\|answer <pane> <n>\|clear <pane>` | structured decisions: list open `.decision` questions, show one pane's question/risk/options, answer option n (send its text + Enter, log, ack, remove), or drop the file (see [Structured decisions](#structured-decisions)) |
 | `send <pane> <text>` | type `text` into the pane and press Enter — gated on the agents contract: `ask`, `stuck` and `running` refuse unless `TMUX_FZF_SEND_FORCE=1`, and the target is re-validated right before the write |
 | `wait <pane> [secs]` | block until the pane is no longer running (default 900 s) |
 | `spawn <kind> [path]` | start an agent in a new window and record the lineage |

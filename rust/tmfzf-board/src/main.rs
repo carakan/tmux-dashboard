@@ -286,6 +286,200 @@ fn ask_struct(captured: &str) -> bool {
 /// running on a pane forever. Same default as the bash half's status_fresh.
 const STATUS_TTL_SECS: u64 = 900;
 
+/// A structured decision sidecar (P0-10A): the JSON shape
+/// `{"id":"...","question":"...","options":[{"label":"...","send":"..."}],"risk":"low|medium|high"}`.
+/// A tiny cursor walk (no serde): only the fields the decision layer reads.
+#[allow(dead_code)]
+struct Decision {
+    id: String,
+    question: String,
+    risk: String,
+    options: Vec<(String, String)>,
+}
+
+fn js_ws(s: &[char], i: &mut usize) {
+    while *i < s.len() && matches!(s[*i], ' ' | '\t' | '\r' | '\n') {
+        *i += 1;
+    }
+}
+
+fn js_str(s: &[char], i: &mut usize) -> String {
+    let mut out = String::new();
+    if *i >= s.len() || s[*i] != '"' {
+        return out;
+    }
+    *i += 1;
+    while *i < s.len() {
+        let c = s[*i];
+        if c == '\\' {
+            *i += 1;
+            if *i >= s.len() {
+                break;
+            }
+            let nc = s[*i];
+            match nc {
+                'n' | 'r' | 't' => out.push(' '),
+                other => out.push(other),
+            }
+            *i += 1;
+            continue;
+        }
+        if c == '"' {
+            *i += 1;
+            break;
+        }
+        out.push(c);
+        *i += 1;
+    }
+    out
+}
+
+fn js_skip(s: &[char], i: &mut usize) {
+    js_ws(s, i);
+    if *i >= s.len() {
+        return;
+    }
+    let c = s[*i];
+    if c == '"' {
+        let _ = js_str(s, i);
+        return;
+    }
+    if c == '{' || c == '[' {
+        let mut d = 0i32;
+        while *i < s.len() {
+            let c = s[*i];
+            if c == '"' {
+                let _ = js_str(s, i);
+                continue;
+            }
+            if c == '{' || c == '[' {
+                d += 1;
+            } else if c == '}' || c == ']' {
+                d -= 1;
+                if d == 0 {
+                    *i += 1;
+                    return;
+                }
+            }
+            *i += 1;
+        }
+        return;
+    }
+    while *i < s.len()
+        && !matches!(s[*i], ' ' | '\t' | '\r' | '\n' | ',' | '}' | ']')
+    {
+        *i += 1;
+    }
+}
+
+fn decision_parse(text: &str) -> Option<Decision> {
+    let s: Vec<char> = text.chars().collect();
+    let n = s.len();
+    let mut i = s.iter().position(|&c| c == '{')?;
+    i += 1;
+    let (mut id, mut question, mut risk) = (String::new(), String::new(), String::new());
+    let mut options: Vec<(String, String)> = Vec::new();
+    while i < n {
+        js_ws(&s, &mut i);
+        if i >= n {
+            break;
+        }
+        if s[i] == '}' {
+            break;
+        }
+        if s[i] == ',' {
+            i += 1;
+            continue;
+        }
+        if s[i] != '"' {
+            break;
+        }
+        let k = js_str(&s, &mut i);
+        js_ws(&s, &mut i);
+        if i < n && s[i] == ':' {
+            i += 1;
+        }
+        js_ws(&s, &mut i);
+        match k.as_str() {
+            "id" => id = js_str(&s, &mut i),
+            "question" => question = js_str(&s, &mut i),
+            "risk" => risk = js_str(&s, &mut i),
+            "options" => {
+                if i < n && s[i] == '[' {
+                    i += 1;
+                    while i < n {
+                        js_ws(&s, &mut i);
+                        if i >= n {
+                            break;
+                        }
+                        if s[i] == ']' {
+                            i += 1;
+                            break;
+                        }
+                        if s[i] == ',' {
+                            i += 1;
+                            continue;
+                        }
+                        if s[i] != '{' {
+                            js_skip(&s, &mut i);
+                            continue;
+                        }
+                        i += 1;
+                        let (mut label, mut send) = (String::new(), String::new());
+                        while i < n {
+                            js_ws(&s, &mut i);
+                            if i >= n {
+                                break;
+                            }
+                            if s[i] == '}' {
+                                i += 1;
+                                break;
+                            }
+                            if s[i] == ',' {
+                                i += 1;
+                                continue;
+                            }
+                            if s[i] != '"' {
+                                js_skip(&s, &mut i);
+                                continue;
+                            }
+                            let ok = js_str(&s, &mut i);
+                            js_ws(&s, &mut i);
+                            if i < n && s[i] == ':' {
+                                i += 1;
+                            }
+                            js_ws(&s, &mut i);
+                            if ok == "label" {
+                                label = js_str(&s, &mut i);
+                            } else if ok == "send" {
+                                send = js_str(&s, &mut i);
+                            } else {
+                                js_skip(&s, &mut i);
+                            }
+                        }
+                        if !label.is_empty() {
+                            if send.is_empty() {
+                                send = label.clone();
+                            }
+                            options.push((label, send));
+                        }
+                    }
+                } else {
+                    js_skip(&s, &mut i);
+                }
+            }
+            _ => js_skip(&s, &mut i),
+        }
+    }
+    if question.is_empty() || options.is_empty() {
+        return None;
+    }
+    if risk != "low" && risk != "high" {
+        risk = "medium".to_string();
+    }
+    Some(Decision { id, question, risk, options })
+}
+
 fn file_mtime_epoch(path: &std::path::Path) -> Option<u64> {
     let md = std::fs::metadata(path).ok()?;
     let modified = md.modified().ok()?;
@@ -1344,6 +1538,29 @@ fn build_snapshot() -> io::Result<Snapshot> {
                                 .to_string();
                             if status == "wait" {
                                 std::fs::write(&status_file, "done\n").ok();
+                            }
+                        }
+                    }
+                }
+            }
+            // Structured decisions (P0-10A): a fresh `.decision` sidecar is
+            // the agent explicitly asking a question with options — it
+            // outranks the transcript adapter, the status sidecar, the title
+            // hint and the capture heuristic; the later snooze pin still
+            // wins, and the file mtime is the attention evidence timestamp
+            // for the ack comparison.
+            if state.is_empty() && tas_dir.as_os_str() != "" {
+                let df = tas_dir.join("panes").join(format!("{sess}_{pid}.decision"));
+                if let Some(dm) = file_mtime_epoch(&df) {
+                    if tas_now.saturating_sub(dm) <= STATUS_TTL_SECS {
+                        if let Ok(text) = std::fs::read_to_string(&df) {
+                            if let Some(dec) = decision_parse(&text) {
+                                state = "ask".into();
+                                ack_evid = Some(dm);
+                                pane_details.push(format!(
+                                    "{pid}{sep}{}",
+                                    trunc_detail(&dec.question, DETAIL_W)
+                                ));
                             }
                         }
                     }
@@ -4813,6 +5030,37 @@ mod tests {
             contract_tasks("doing\x1f watch\nbogus\n"),
             vec![("doing".to_string(), "watch".to_string())]
         );
+    }
+
+    #[test]
+    fn decision_parse_reads_options_and_defaults() {
+        let d = decision_parse(
+            r#"{"id":"d1","question":"Push to main?","risk":"high","options":[{"label":"Yes","send":"y"},{"label":"Open PR"}]}"#,
+        )
+        .expect("valid decision");
+        assert_eq!(d.id, "d1");
+        assert_eq!(d.question, "Push to main?");
+        assert_eq!(d.risk, "high");
+        assert_eq!(
+            d.options,
+            vec![
+                ("Yes".to_string(), "y".to_string()),
+                ("Open PR".to_string(), "Open PR".to_string())
+            ]
+        );
+        // risk default / unknown -> medium; escapes resolved
+        let d = decision_parse(
+            r#"{"question":"Use \"quotes\"?","options":[{"label":"a\\b"}]}"#,
+        )
+        .expect("valid decision");
+        assert_eq!(d.question, "Use \"quotes\"?");
+        assert_eq!(d.risk, "medium");
+        assert_eq!(d.options, vec![("a\\b".to_string(), "a\\b".to_string())]);
+        // invalid shapes fail closed
+        assert!(decision_parse("").is_none());
+        assert!(decision_parse(r#"{"question":"","options":[{"label":"A"}]}"#).is_none());
+        assert!(decision_parse(r#"{"question":"Q","options":[]}"#).is_none());
+        assert!(decision_parse(r#"{"question":"Q","#).is_none());
     }
 
     #[test]

@@ -1376,6 +1376,28 @@ compute_snapshot() {
                     fi
                 fi
             fi
+            # Structured decisions (P0-10A): a fresh `.decision` sidecar is
+            # the agent explicitly asking a question with options — it
+            # outranks the transcript adapter, the status sidecar, the title
+            # hint and the capture heuristic; the later snooze pin still
+            # wins, and the file mtime is the attention evidence timestamp
+            # for the ack comparison.
+            if [[ -z "$state" && -n "$tas_dir" ]]; then
+                dfile="$tas_dir/panes/${_psess}_${pid}.decision"
+                if [[ -f "$dfile" ]] && file_mtime "$dfile" \
+                    && (( tas_now - _file_mtime <= ${TMUX_FZF_STATUS_TTL:-900} )); then
+                    if dscan="$("$CURRENT_DIR/.decision-scan" "$dfile" 2>/dev/null)"; then
+                        dq="${dscan#*"$sep"}"; dq="${dq%%"$sep"*}"
+                        state=ask
+                        pub_detail="$dq"
+                        ack_evid="$_file_mtime"
+                        if [[ "$pid" = "$why_pane" ]]; then
+                            _why_win=decision
+                            _why_ack_src="decision mtime"
+                        fi
+                    fi
+                fi
+            fi
             if [[ -z "$state" ]] && [[ "${agent_kind_of[${_proot}]:-}" == "omp" ]]; then
                 # The transcript adapter fires where the agent keeps its store
                 # on disk: the transcript's own last state beats the hook

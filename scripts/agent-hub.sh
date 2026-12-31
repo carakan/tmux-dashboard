@@ -22,6 +22,12 @@
 #                                     yet, count them, or clear one pane's
 #                                     entry / all of them (no argument: the
 #                                     current pane)
+#   agent-hub.sh decision list          open structured decisions (the
+#                   show <pane>         per-pane .decision JSON sidecars):
+#                   answer <pane> <n>   list them, show one pane's question
+#                   clear <pane>        and numbered options, answer option
+#                                     n (sends its text, logs, acks, removes
+#                                     the file), or drop the file unsent
 #   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
 #                                     (gated: ask/stuck/running refuse unless
 #                                     TMUX_FZF_SEND_FORCE=1)
@@ -703,6 +709,111 @@ cmd_name() {
     tmux display-message $TMUX_FZF_CLIENT_ARG "named: $name"
 }
 
+# Structured decisions (P0-10A): the .decision sidecar beside a pane's
+# tmux-agent-status files holds {"id","question","options":[{"label","send"}],
+# "risk"}. The snapshot shows it as the needs-you state with the question as
+# detail; these commands list, show, answer or drop the open decisions.
+hub_decision_file() { # <pane> — the decision sidecar path for a pane
+    local pane="$1" ses
+    [ -n "$pane" ] || return 1
+    ses=$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null) || return 1
+    [ -n "$ses" ] || return 1
+    printf '%s\n' "$HOME/.cache/tmux-agent-status/panes/${ses}_${pane}.decision"
+}
+
+hub_decision_fresh() { # <file> — fresh within the sidecar TTL
+    local f="$1" m now
+    m=$(date -r "$f" +%s 2>/dev/null) || m=$(stat -f %m "$f" 2>/dev/null) \
+        || m=$(stat -c %Y "$f" 2>/dev/null) || return 1
+    [[ "$m" =~ ^[0-9]+$ ]] || return 1
+    now=$(date +%s)
+    (( now - m <= ${TMUX_FZF_STATUS_TTL:-900} ))
+}
+
+hub_decision_scan() { # <pane> — the scanner line of a valid fresh decision
+    local f
+    f="$(hub_decision_file "$1")" || return 1
+    [ -f "$f" ] || return 1
+    hub_decision_fresh "$f" || return 1
+    "$CURRENT_DIR/.decision-scan" "$f" 2>/dev/null
+}
+
+cmd_decision() {
+    local sub="${1:-list}" pane="${2:-}" n="${3:-}" line f did dq dr rest label send
+    case "$sub" in
+        list)
+            "$CURRENT_DIR/.pane-render" agents 2>/dev/null |
+                while IFS="$sep" read -r id _t _s _k _st _rest; do
+                    [ -n "$id" ] || continue
+                    line="$(hub_decision_scan "$id")" || continue
+                    did="${line%%"$sep"*}"; rest="${line#*"$sep"}"
+                    dq="${rest%%"$sep"*}"; rest="${rest#*"$sep"}"
+                    dr="${rest%%"$sep"*}"
+                    printf '%s%s%s%s%s%s%s\n' "$id" "$sep" "$did" "$sep" "$dr" "$sep" "$dq"
+                done
+            ;;
+        show)
+            [ -n "$pane" ] || hub_die 'usage: agent-hub.sh decision show <pane>'
+            line="$(hub_decision_scan "$pane")" || hub_die "decision: no open decision for $pane"
+            did="${line%%"$sep"*}"; rest="${line#*"$sep"}"
+            dq="${rest%%"$sep"*}"; rest="${rest#*"$sep"}"
+            dr="${rest%%"$sep"*}"; rest="${rest#*"$sep"}"
+            printf 'pane: %s\nid: %s\nrisk: %s\nquestion: %s\n' "$pane" "$did" "$dr" "$dq"
+            printf '%s\n' "$rest" | awk -v us="$sep" '
+                BEGIN { FS = us; n = 0 }
+                {
+                    k = 1
+                    while (k <= NF) {
+                        n++
+                        label = $k; send = $(k + 1)
+                        if (send != "" && send != label)
+                            printf "%d) %s -> %s\n", n, label, send
+                        else
+                            printf "%d) %s\n", n, label
+                        k += 2
+                    }
+                }'
+            ;;
+        answer)
+            [ -n "$pane" ] && [ -n "$n" ] || hub_die 'usage: agent-hub.sh decision answer <pane> <option-number>'
+            [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] || hub_die "decision: invalid option number: $n"
+            line="$(hub_decision_scan "$pane")" || hub_die "decision: no open decision for $pane"
+            did="${line%%"$sep"*}"; rest="${line#*"$sep"}"
+            dq="${rest%%"$sep"*}"; rest="${rest#*"$sep"}"
+            dr="${rest%%"$sep"*}"; rest="${rest#*"$sep"}"
+            pick="$(printf '%s' "$rest" | awk -v us="$sep" -v n="$n" '
+                BEGIN { FS = us; cnt = (NF - 0) / 2 }
+                {
+                    cnt = NF / 2
+                    if (n + 0 > cnt || n + 0 < 1) exit 1
+                    li = 2 * (n + 0) - 1
+                    print $li "\n" $(li + 1)
+                }')" || hub_die "decision: option $n is out of range for $pane"
+            label="${pick%%$'\n'*}"
+            send="${pick#*$'\n'}"
+            [ -n "$send" ] || send="$label"
+            f="$(hub_decision_file "$pane")"
+            tmux send-keys -t "$pane" -l -- "$send" \
+                && tmux send-keys -t "$pane" Enter
+            mkdir -p "$cache/tmux-fzf" 2>/dev/null
+            printf '%s%s%s%s%s%s%s%s%s%s%s\n' \
+                "$(date +%s)" "$sep" "$pane" "$sep" "$did" "$sep" "$dr" "$sep" "$label" \
+                >> "$cache/tmux-fzf/decisions.log"
+            hub_ack_write "$pane" "$(date +%s)"
+            [ -n "$f" ] && rm -f "$f"
+            printf '%s\n' "$label"
+            ;;
+        clear)
+            [ -n "$pane" ] || hub_die 'usage: agent-hub.sh decision clear <pane>'
+            f="$(hub_decision_file "$pane")" || exit 0
+            [ -n "$f" ] && rm -f "$f"
+            ;;
+        *)
+            hub_die 'usage: agent-hub.sh decision [list|show <pane>|answer <pane> <n>|clear <pane>]'
+            ;;
+    esac
+}
+
 case "${1:-}" in
     list)      shift; cmd_list "$@" ;;
     orchestrator) shift; cmd_orchestrator "$@" ;;
@@ -710,6 +821,7 @@ case "${1:-}" in
     why)       shift; cmd_why "$@" ;;
     ack)       shift; cmd_ack "$@" ;;
     inbox)     shift; cmd_inbox "$@" ;;
+    decision)  shift; cmd_decision "$@" ;;
     send)      shift; cmd_send "$@" ;;
     wait)      shift; cmd_wait "$@" ;;
     spawn)     shift; cmd_spawn "$@" ;;
