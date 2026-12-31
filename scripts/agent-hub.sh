@@ -28,6 +28,12 @@
 #                   clear <pane>        and numbered options, answer option
 #                                     n (sends its text, logs, acks, removes
 #                                     the file), or drop the file unsent
+#   agent-hub.sh goal [show|set|clear]  the session's goal text (show default;
+#                   [pane]              set reads stdin; the decider's context)
+#   agent-hub.sh decide <pane> [--send] read-only goal-aware decider for an
+#                   [--force]           open decision: prints the validated
+#                                     option; --send answers through
+#                                     decision answer (high risk needs --force)
 #   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
 #                                     (gated: ask/stuck/running refuse unless
 #                                     TMUX_FZF_SEND_FORCE=1)
@@ -814,6 +820,49 @@ cmd_decision() {
     esac
 }
 
+# Goals and the decider (P0-10B): a goal text per session under the cache
+# (goals/<session>) gives the read-only decider its context; scripts/decider.sh
+# consults TMUX_FZF_DECIDER_CMD (or claude -p) for an open .decision and
+# validates the answer against the option list.
+hub_goal_file() { # [pane] — the goal file for a pane's session
+    local pane ses
+    pane="${1:-$(tmux display-message -p '#{pane_id}' 2>/dev/null)}"
+    [ -n "$pane" ] || return 1
+    ses=$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null) || return 1
+    [ -n "$ses" ] || return 1
+    printf '%s\n' "$cache/tmux-fzf/goals/$(printf '%s' "$ses" | tr -c 'A-Za-z0-9_.-' '_')"
+}
+
+cmd_goal() {
+    local sub="${1:-show}" pane="${2:-}" f tmp
+    case "$sub" in
+        show)
+            f="$(hub_goal_file "$pane")" || hub_die 'goal: no such pane'
+            [ -f "$f" ] || hub_die "goal: no goal for this session"
+            cat "$f"
+            ;;
+        set)
+            f="$(hub_goal_file "$pane")" || hub_die 'goal: no such pane'
+            mkdir -p "$(dirname "$f")" 2>/dev/null
+            tmp="$f.tmp.$$"
+            cat > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null \
+                || hub_die 'goal: write failed'
+            printf '%s\n' "$f"
+            ;;
+        clear)
+            f="$(hub_goal_file "$pane")" || hub_die 'goal: no such pane'
+            rm -f "$f"
+            ;;
+        *)
+            hub_die 'usage: agent-hub.sh goal [show|set|clear] [pane]'
+            ;;
+    esac
+}
+
+cmd_decide() {
+    exec "$CURRENT_DIR/decider.sh" "$@"
+}
+
 case "${1:-}" in
     list)      shift; cmd_list "$@" ;;
     orchestrator) shift; cmd_orchestrator "$@" ;;
@@ -822,6 +871,8 @@ case "${1:-}" in
     ack)       shift; cmd_ack "$@" ;;
     inbox)     shift; cmd_inbox "$@" ;;
     decision)  shift; cmd_decision "$@" ;;
+    goal)      shift; cmd_goal "$@" ;;
+    decide)    shift; cmd_decide "$@" ;;
     send)      shift; cmd_send "$@" ;;
     wait)      shift; cmd_wait "$@" ;;
     spawn)     shift; cmd_spawn "$@" ;;

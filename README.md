@@ -332,6 +332,32 @@ Answering sends the option's `send` text and Enter to the pane, appends a
 `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/decisions.log`, writes an ack (attention
 clears) and removes the decision file.
 
+### The decider
+
+`scripts/decider.sh <pane> [--send] [--force]` (or `agent-hub.sh decide
+<pane>`) is a **read-only, goal-aware consult** for an open `.decision`: it
+builds a prompt from the session's goal text (if any), the question, the
+numbered options and the risk class, asks a model CLI for a single line
+`OPTION: <number>` plus one short reason, validates the number against the
+option list, and prints the choice with its reason — **nothing is sent**
+unless `--send` is given (then it answers through `agent-hub.sh decision
+answer`, which sends the option's text, logs, acks and removes the file).
+`--send` on a `high`-risk decision is refused unless `--force` (or
+`TMUX_FZF_DECIDER_FORCE=1`).
+
+The consult command is `TMUX_FZF_DECIDER_CMD` when set (the prompt arrives
+on its stdin, the reply on its stdout), else `claude -p <prompt>` when
+`claude` is on `PATH`; `TMUX_FZF_DECIDER_TIMEOUT` (default 20 s) bounds it.
+
+A session's goal text lives in `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/goals/
+<session>`:
+
+```
+agent-hub.sh goal show [pane]   # print it (non-zero when absent)
+agent-hub.sh goal set [pane]    # read the goal from stdin
+agent-hub.sh goal clear [pane]  # remove it
+```
+
 ## MRU pane ordering
 
 The tree is ordered by **hierarchical MRU**: the most recently used pane pulls its window to the top of its session and its session to the top of the list; inside a group, index order rules. The list reads like Alt-Tab at every level.
@@ -733,6 +759,8 @@ bind-key C-a run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-hub.sh list'
 | `ack [pane\|all]` | record that you looked at the pane (no argument: the current one) — its needs-you/done attention clears until new evidence arrives; `all` acknowledges every ask/done pane at once |
 | `inbox [clear [pane\|all]\|count]` | unread completions: list them, clear one or all, or print the count — the persistent done inbox (see [Unread-completion inbox](#unread-completion-inbox)) |
 | `decision list\|show <pane>\|answer <pane> <n>\|clear <pane>` | structured decisions: list open `.decision` questions, show one pane's question/risk/options, answer option n (send its text + Enter, log, ack, remove), or drop the file (see [Structured decisions](#structured-decisions)) |
+| `goal [show\|set\|clear] [pane]` | the session's goal text (`set` reads stdin) — the decider's context (see [The decider](#the-decider)) |
+| `decide <pane> [--send] [--force]` | read-only goal-aware decider for an open decision; prints the validated option and reason, `--send` answers (high risk needs `--force`) |
 | `send <pane> <text>` | type `text` into the pane and press Enter — gated on the agents contract: `ask`, `stuck` and `running` refuse unless `TMUX_FZF_SEND_FORCE=1`, and the target is re-validated right before the write |
 | `wait <pane> [secs]` | block until the pane is no longer running (default 900 s) |
 | `spawn <kind> [path]` | start an agent in a new window and record the lineage |
@@ -793,6 +821,8 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_STUCK_SECS` | `600` | Seconds the agent's process tree may burn no CPU while its spinner keeps rotating, before the pane reads `⚠` stuck. `0` demotes on the second render; the two samples live in a cache, not a daemon. |
 | `TMUX_FZF_SEND_FORCE` | *(unset)* | `1` lets `agent-hub.sh send` type into a pane whose contract state is `ask`, `stuck` or `running` — without it those states refuse the send. The gate re-runs immediately before the write, so a pane that died in between still refuses. |
 | `TMUX_FZF_SNOOZE_SECS` | `1800` | Default snooze duration in seconds for a bare `z` / `.pane-render snooze` (30 minutes). A non-numeric or non-positive value falls back to `1800`. Explicit durations (`45m`, `2h`, …) override it. |
+| `TMUX_FZF_DECIDER_CMD` | *(unset)* | Overrides the decider's consult command: the prompt is written to its stdin and the reply is read from its stdout. Unset → `claude -p <prompt>` when `claude` is on `PATH`. |
+| `TMUX_FZF_DECIDER_TIMEOUT` | `20` | Seconds the decider consult may run before it is killed (non-positive/non-numeric falls back to 20); a timed-out consult sends nothing. `TMUX_FZF_DECIDER_FORCE=1` lets `--send` answer a `high`-risk decision without `--force`. |
 | `TMUX_FZF_NOTIFY` | *(unset)* | `1` turns on transition notifications: the status tick diffs the snapshot it already computes against the notify-state cache and pushes every transition into `needs you` (ask) or `stuck` to the desktop and phone channels (see [Transition notifications](#transition-notifications-opt-in)). Any other value is off. |
 | `TMUX_FZF_NTFY_TOPIC` | *(unset)* | ntfy topic for phone push: with `TMUX_FZF_NOTIFY=1`, transitions post to `https://ntfy.sh/<topic>` through `curl` (see [Transition notifications](#transition-notifications-opt-in)). |
 | `TMUX_FZF_TELEGRAM_TOKEN` | *(unset)* | Telegram bot token for phone push; together with `TMUX_FZF_TELEGRAM_CHAT` it posts transitions through the bot's `sendMessage` (see [Transition notifications](#transition-notifications-opt-in)). |
