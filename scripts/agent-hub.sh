@@ -8,6 +8,10 @@
 #   agent-hub.sh list [--json]         every agent: kind, state, target, path
 #                                     with parent link, role and agent pid
 #   agent-hub.sh state <pane>           one pane's state (working/ask/ready/…)
+#   agent-hub.sh why [pane]             one pane's state decision provenance:
+#                                     the winning layer, the sidecar and
+#                                     transcript ages, the capture and CPU
+#                                     evidence (no argument: the current pane)
 #   agent-hub.sh ack [pane|all]         acknowledge looking at a pane (no
 #                                     argument: the current pane): its
 #                                     needs-you/done attention clears until
@@ -149,6 +153,13 @@ cmd_state() {
         *"esc to interrupt"*|*Thinking*|*⠋*|*⣾*|*⣽*|*⣻*|*✳*|*✻*) printf 'running\n' ;;
         *) printf 'ready\n' ;;
     esac
+}
+
+cmd_why() {
+    local pane="${1:-}"
+    [ -n "$pane" ] || pane="$(tmux display-message -p '#{pane_id}' 2>/dev/null)"
+    [ -n "$pane" ] || hub_die 'why: no pane to explain'
+    "$CURRENT_DIR/.pane-render" why "$pane"
 }
 
 # The agents contract is the single source of truth for a pane's state: one
@@ -696,6 +707,7 @@ case "${1:-}" in
     list)      shift; cmd_list "$@" ;;
     orchestrator) shift; cmd_orchestrator "$@" ;;
     state)     shift; cmd_state "$@" ;;
+    why)       shift; cmd_why "$@" ;;
     ack)       shift; cmd_ack "$@" ;;
     inbox)     shift; cmd_inbox "$@" ;;
     send)      shift; cmd_send "$@" ;;

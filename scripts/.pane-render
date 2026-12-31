@@ -33,6 +33,14 @@
 #                                  print the active expiry epoch, nothing
 #                                  when the session is not snoozed
 #   .pane-render snoozes           list the active session<US>expiry pairs
+#   .pane-render why <pane>        print one pane's state decision
+#                                  provenance: one "key: value" line per
+#                                  fact — the header (pane, target, session,
+#                                  window, kind, path, final state and
+#                                  published detail), then sidecar,
+#                                  transcript, title hint, capture, CPU
+#                                  stuck check, snooze, ack, and the
+#                                  winning layer
 #
 # The query picks the SHAPE of the list, not only what it filters: an empty
 # query shows the tree (session ▸ window › pane, every pane with its live
@@ -230,6 +238,12 @@ panes_raw=""
 agent_names=""
 pane_statuses=""
 ps_tmp=""
+# why mode (why <pane>): the requested pane id and the trace file the
+# per-pane state resolution writes its collected facts into. An empty
+# why_pane keeps every trace hook in compute_snapshot down to one string
+# comparison per pane — normal modes never pay for the trace.
+why_pane=""
+why_trace_file=""
 
 # The busy vocabulary for the capture-pane heuristic: spinner frames and the
 # phrases agents print while working, as one ERE. Used unquoted in [[ =~ ]]
@@ -329,10 +343,22 @@ cpu_idle_long() {
         prev=$(<"$f")
         pt=${prev#*$'\t'}
         prev=${prev%%$'\t'*}
+        # why mode: the cached sample and its age are report facts. The
+        # function does not know which pane asked — the caller resets the
+        # facts at the top of the requested pane's iteration.
+        if [[ -n "$why_pane" ]]; then
+            _why_stuck_pid="$pid"; _why_stuck_thr="$thr"; _why_stuck_sample="$prev"
+            [[ "$pt" =~ ^[0-9]+$ ]] && _why_stuck_seen=$(( tas_now - pt )) || _why_stuck_seen=""
+        fi
         if [[ "$prev" == "$cur" ]] && [[ "$pt" =~ ^[0-9]+$ ]] \
             && (( tas_now - pt >= thr )); then
+            [[ -n "$why_pane" ]] && _why_stuck_verdict=stuck
             return 0
         fi
+        [[ -n "$why_pane" ]] && _why_stuck_verdict=alive
+    else
+        # a first sample cannot judge stuck: it plants and reads alive
+        [[ -n "$why_pane" ]] && { _why_stuck_pid="$pid"; _why_stuck_thr="$thr"; _why_stuck_verdict=alive; }
     fi
     printf '%s\t%s\n' "$cur" "$tas_now" > "$f" 2>/dev/null
     return 1
@@ -905,6 +931,35 @@ snooze_cli() {
 }
 
 # ---------------------------------------------------------------------------
+# Why mode: the state decision provenance report (why <pane>).
+# ---------------------------------------------------------------------------
+
+# why_reset — clear every collected fact, once per run, before the pane
+# loop: the loop's per-pane hooks only fire for the requested pane, so a
+# normal run never touches them.
+why_reset() {
+    _why_kind="-"
+    _why_sc_raw=""; _why_sc_path=""; _why_sc_word=""; _why_sc_detail=""; _why_sc_age=""; _why_sc_fresh=""
+    _why_tr_path=""; _why_tr_age=""; _why_tr_state=""; _why_tr_detail=""
+    _why_title_rule=""
+    _why_cap_seen=""; _why_cap_busy=""; _why_cap_ask=""; _why_cap_resample=""
+    _why_cap_lastout=""; _why_cap_lastout_age=""
+    why_stuck_reset
+    _why_ack_seen=""; _why_ack_file=""; _why_ack_epoch=""; _why_ack_epoch_raw=""; _why_ack_age=""
+    _why_ack_evid=""; _why_ack_src=""; _why_ack_verdict=""
+    _why_win=""
+}
+
+# why_stuck_reset — clear the CPU-check facts cpu_idle_long writes. It runs
+# at the top of the requested pane's iteration: cpu_idle_long does not know
+# which pane asked, so a check for a different pane must not leak into this
+# pane's report.
+why_stuck_reset() {
+    _why_stuck_pid=""; _why_stuck_thr=""; _why_stuck_sample=""; _why_stuck_seen=""
+    _why_stuck_verdict=""
+}
+
+# ---------------------------------------------------------------------------
 # Snapshot: the panes, their agents and their states.
 # ---------------------------------------------------------------------------
 
@@ -1259,8 +1314,14 @@ compute_snapshot() {
     pane_statuses=""
     pane_details=""
     nbusy=""
+    # why mode: clear the collected facts once — the per-pane hooks below
+    # only fire for the requested pane
+    [[ -n "$why_pane" ]] && why_reset
     while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout _ptitle; do
         [ -n "$pid" ] || continue
+        # why mode: a CPU-check fact from a different pane (cpu_idle_long
+        # does not know which pane asked) must not leak into this report
+        [[ "$pid" = "$why_pane" ]] && why_stuck_reset
         state=""
         finish_lo=""
         pub_detail=""
@@ -1268,17 +1329,39 @@ compute_snapshot() {
         # sidecar or the transcript adapter (P0-7 ack): the capture-inferred
         # states fall back to the pane's last output at the comparison
         ack_evid=""
+        # why mode: the title and the ack file are facts about the pane
+        # whether or not this refresh's resolution consults them — the
+        # sidecar file is re-read at the end of the iteration, after the
+        # transcript adapter may have published its pair
+        if [[ "$pid" = "$why_pane" ]]; then
+            _why_kind="-"
+            if [[ " $agent_roots " == *" ${_proot} "* ]]; then
+                _why_kind="${agent_kind_of[${_proot}]:-}"
+            fi
+            [[ -n "$_why_kind" ]] || _why_kind="-"
+            _why_title_rule="none"
+            if [[ "$_ptitle" == *"Action Required"* ]]; then
+                _why_title_rule="action-required"
+            elif [[ "$_ptitle" =~ $title_busy_re ]]; then
+                _why_title_rule="spinner"
+            fi
+            _why_ack_file=""
+            [[ -f "$ack_dir/$pid" ]] && _why_ack_file=1
+        fi
         if [[ "$pdead" == "1" ]]; then
             state=dead
+            [[ "$pid" = "$why_pane" ]] && _why_win=dead
         elif [[ " $agent_roots " == *" ${_proot} "* || -n "$tas_dir" && -f "$tas_dir/panes/${_psess}_${pid}.agent" ]]; then
             if [[ -n "$tas_dir" ]]; then
                 if [[ -f "$tas_dir/parked/${_psess}_${pid}.parked" ]]; then
                     state=parked
+                    [[ "$pid" = "$why_pane" ]] && _why_win=parked
                 else
                     if [[ -f "$tas_dir/wait/${_psess}_${pid}.wait" ]]; then
                         expiry=$(< "$tas_dir/wait/${_psess}_${pid}.wait")
                         if [[ "$expiry" =~ ^[0-9]+$ ]] && (( expiry > tas_now )); then
                             state=wait
+                            [[ "$pid" = "$why_pane" ]] && _why_win=wait
                         else
                             # expired: clean up exactly like their reader does
                             rm -f "$tas_dir/wait/${_psess}_${pid}.wait"
@@ -1301,9 +1384,14 @@ compute_snapshot() {
                 # contract. No transcript, or no signal in it yet: the adapter
                 # does not fire and the path below owns the pane, as before.
                 tr="$(omp_transcript "$_ppath")" || tr=""
+                if [[ -n "$tr" && "$pid" = "$why_pane" ]]; then
+                    _why_tr_path="$tr"
+                    file_mtime "$tr" && _why_tr_age=$(( tas_now - _file_mtime )) || _why_tr_age=""
+                fi
                 if [[ -n "$tr" ]]; then
                     ad="$(omp_adapt "$tr" "$pid")" || ad=""
                     if [[ -n "$ad" ]]; then
+                        [[ "$pid" = "$why_pane" ]] && { _why_tr_state="${ad%%$sep*}"; _why_tr_detail="${ad#*$sep}"; }
                         ad_st="${ad%%$sep*}"
                         ad_dir="$HOME/.cache/tmux-agent-status/panes"
                         ad_file="$ad_dir/${_psess}_${pid}.status"
@@ -1331,14 +1419,17 @@ compute_snapshot() {
                         if [[ -n "$state" && "$ad" == *"$sep"* ]]; then
                             pub_detail="${ad#*$sep}"
                         fi
+                        [[ -n "$state" && "$pid" = "$why_pane" ]] && _why_win=transcript
                         # the transcript's last write is the finish instant:
                         # a done pair ages out of the done window on its own
                         [[ "$state" == "done" ]] && file_mtime "$tr" && finish_lo="$_file_mtime"
+                        [[ "$pid" = "$why_pane" && "$state" == "done" ]] && _why_ack_src="transcript mtime"
                         # Ack on view (P0-7): the transcript's own mtime is
                         # the evidence of an ask — read it only when an ack
                         # file exists, so the unacked path pays no stat
                         [[ "$state" == "ask" && -f "$ack_dir/$pid" ]] \
                             && file_mtime "$tr" && ack_evid="$_file_mtime"
+                        [[ "$pid" = "$why_pane" && -n "$ack_evid" ]] && _why_ack_src="transcript mtime"
                     fi
                 fi
             fi
@@ -1370,11 +1461,12 @@ compute_snapshot() {
                                 # stat, already in hand — is the evidence of
                                 # the question the ack comparison (P0-7)
                                 # reads
-                                ask) state=ask; ack_evid="$_file_mtime" ;;
+                                ask) state=ask; ack_evid="$_file_mtime"; [[ "$pid" = "$why_pane" ]] && _why_ack_src="sidecar mtime" ;;
                                 wait) state=wait ;;
-                                done) state=done; file_mtime "$status_file" && finish_lo=$_file_mtime ;;
+                                done) state=done; file_mtime "$status_file" && finish_lo=$_file_mtime; [[ "$pid" = "$why_pane" ]] && _why_ack_src="sidecar mtime" ;;
                             esac
                             [[ -n "$state" && -n "$sdetail" ]] && pub_detail="$sdetail"
+                            [[ -n "$state" && "$pid" = "$why_pane" ]] && _why_win=sidecar
                         fi
                         [[ -n "${TMUX_FZF_DBG_STATE:-}" ]] \
                             && printf 'DBG %s status=%s fresh=%s state=%s\n' \
@@ -1396,14 +1488,30 @@ compute_snapshot() {
                     elif [[ "$_ptitle" =~ $title_busy_re ]]; then
                         state=running
                         apid="${agent_pid_of[${_proot}]:-}"
+                        # why mode: a running pane with no agent pid in the
+                        # process walk skips the CPU check — record it
+                        [[ "$pid" = "$why_pane" && -z "$apid" ]] \
+                            && { _why_stuck_verdict=skipped; _why_stuck_thr="${TMUX_FZF_STUCK_SECS:-600}"; }
                         if [[ -n "$apid" ]] \
                             && cpu_idle_long "$apid" "${TMUX_FZF_STUCK_SECS:-600}"; then
                             state=stuck
                         fi
                     fi
+                    [[ -n "$state" && "$pid" = "$why_pane" ]] && _why_win=title
                 fi
                 if [[ -z "$state" ]]; then
                     captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                    # why mode: the capture consultation and the pane's last
+                    # output are report facts
+                    [[ "$pid" = "$why_pane" ]] && {
+                        _why_cap_seen=1
+                        _why_cap_lastout="$_plastout"
+                        if [[ "$_plastout" =~ ^[0-9]+$ ]]; then
+                            _why_cap_lastout_age=$(( tas_now - _plastout ))
+                        else
+                            _why_cap_lastout_age=""
+                        fi
+                    }
                     busy_tok=""
                     if [[ "$captured" =~ $busy_re ]]; then
                         busy_tok="${BASH_REMATCH[0]}"
@@ -1413,6 +1521,7 @@ compute_snapshot() {
                         busy_tok="$_busy_struct"
                     fi
                     if [[ -n "$busy_tok" ]]; then
+                        [[ "$pid" = "$why_pane" ]] && { _why_win=capture; _why_cap_busy="$busy_tok"; }
                         # A spinner that is not moving is a remnant of a turn
                         # that already finished: re-sample once, because a
                         # running TUI rotates its braille frame between
@@ -1442,20 +1551,28 @@ compute_snapshot() {
                         fi
                         if [[ -n "$cap_prev" && "$busy_tok" != "$cap_prev" ]]; then
                             state=running
+                            # why mode: the re-sample was skipped — the cached
+                            # sample proves the rotation
+                            [[ "$pid" = "$why_pane" ]] \
+                                && _why_cap_resample="skipped: cap sample $(( tas_now - capl[0] ))s old"
                         else
                             first=$captured
                             sleep 0.35
                             captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
                             if [[ "$captured" == "$first" ]]; then
                                 state=done
+                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=frozen
                             elif [[ "$captured" =~ $busy_re ]]; then
                                 state=running
                                 busy_tok="${BASH_REMATCH[0]}"
+                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=rotating
                             elif busy_struct "$captured"; then
                                 state=running
                                 busy_tok="$_busy_struct"
+                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=rotating
                             else
                                 state=done
+                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=busy-gone
                             fi
                         fi
                         if [[ "$state" == running ]]; then
@@ -1465,6 +1582,10 @@ compute_snapshot() {
                             apid="${agent_pid_of[${_proot}]:-}"
                             [[ -n "${TMUX_FZF_DBG_STUCK:-}" ]] \
                                 && printf 'DBG %s apid=%s thr=%s\n' "$_proot" "$apid" "${TMUX_FZF_STUCK_SECS:-600}" >&2
+                            # why mode: a running pane with no agent pid in
+                            # the process walk skips the CPU check — record it
+                            [[ "$pid" = "$why_pane" && -z "$apid" ]] \
+                                && { _why_stuck_verdict=skipped; _why_stuck_thr="${TMUX_FZF_STUCK_SECS:-600}"; }
                             if [[ -n "$apid" ]] \
                                 && cpu_idle_long "$apid" "${TMUX_FZF_STUCK_SECS:-600}"; then
                                 state=stuck
@@ -1476,6 +1597,7 @@ compute_snapshot() {
                             && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
                     elif [[ "$captured" =~ $ask_re ]] || ask_struct "$captured"; then
                         state=ask
+                        [[ "$pid" = "$why_pane" ]] && { _why_cap_ask=yes; _why_win=capture; }
                     fi
                 fi
                 # No sign of a running turn: the turn is over (or the agent is
@@ -1511,9 +1633,22 @@ compute_snapshot() {
                         ack_e="$finish_lo"
                     fi
                     [[ -n "$ack_e" ]] || ack_e="$_plastout"
+                    # why mode: record the comparison facts before the
+                    # downgrade decides the verdict
+                    if [[ "$pid" = "$why_pane" ]]; then
+                        _why_ack_seen=1
+                        _why_ack_epoch="$ack_a"
+                        _why_ack_epoch_raw="$ack_a"
+                        _why_ack_age=$(( tas_now - ack_a ))
+                        _why_ack_evid="$ack_e"
+                        [[ -n "$_why_ack_src" ]] || _why_ack_src="pane_last_output_time"
+                    fi
                     if [[ "$ack_e" =~ ^[0-9]+$ ]] && (( ack_e <= ack_a )); then
                         state=ready
                         pub_detail=""
+                        [[ "$pid" = "$why_pane" ]] && { _why_ack_verdict="ack -> ready"; _why_win=ack; }
+                    else
+                        [[ "$pid" = "$why_pane" ]] && _why_ack_verdict=kept
                     fi
                 fi
             fi
@@ -1556,6 +1691,7 @@ compute_snapshot() {
             state=parked
             pub_detail=""
             snooze_pids+=" ${pid}"
+            [[ "$pid" = "$why_pane" ]] && _why_win=snooze
         fi
         [ -n "$snooze_real" ] && pane_statuses_real+="${pid}${sep}${snooze_real}"$'\n'
         [ -n "$state" ] && pane_statuses+="${pid}${sep}${state}"$'\n'
@@ -1564,6 +1700,135 @@ compute_snapshot() {
         if [[ -n "$pub_detail" ]]; then
             pub_detail="$(tmux_fzf_trunc "$detail_w" "$pub_detail")"
             pane_details+="${pid}${sep}${pub_detail}"$'\n'
+        fi
+        # why mode: the requested pane's facts are complete — resolve the
+        # winning layer and flush every collected fact to the trace file in
+        # the fixed order the report prints
+        if [[ "$pid" = "$why_pane" ]]; then
+            case "$_why_win" in
+                dead)       _why_sent="tmux reports the pane dead" ;;
+                parked)     _why_sent="the parked sidecar file pins the pane" ;;
+                wait)       _why_sent="the wait sidecar file is unexpired" ;;
+                transcript) _why_sent="the omp transcript adapter published this state" ;;
+                sidecar)    _why_sent="a fresh sidecar beat the capture and title layers" ;;
+                title)      _why_sent="the pane title hint decided" ;;
+                capture)
+                    if [[ "$state" == "stuck" ]]; then
+                        _why_sent="the capture heuristic decided; the CPU check judged stuck"
+                    else
+                        _why_sent="the capture heuristic decided"
+                    fi ;;
+                ack)        _why_sent="ack on view downgraded the state to ready" ;;
+                snooze)     _why_sent="the session snooze pins the pane parked" ;;
+                *)
+                    if [[ -z "$state" ]]; then
+                        _why_sent="no layer fired — the pane carries no state"
+                    elif [[ "$state" == "running" && "$_why_kind" == "-" ]]; then
+                        _why_sent="non-agent pane: the native process check read running"
+                    else
+                        _why_sent="no layer fired — the finished turn ages done to ready"
+                    fi ;;
+            esac
+            # the snooze fact: the session's active expiry, whether or not
+            # the pin applied — an already-parked pane of a snoozed session
+            # still reports the window
+            _why_snooze_exp=""
+            if [ -n "$snooze_map" ]; then
+                while IFS="$sep" read -r _why_sw _why_se; do
+                    [ "$_why_sw" = "$_psess" ] && _why_snooze_exp="$_why_se"
+                done <<< "$snooze_map"
+            fi
+            # the sidecar file is re-read here: the transcript adapter may
+            # have published its pair during this very iteration
+            _why_sc_path="$HOME/.cache/tmux-agent-status/panes/${_psess}_${pid}.status"
+            _why_sc_word=""; _why_sc_detail=""; _why_sc_age=""; _why_sc_fresh=""
+            if [[ -f "$_why_sc_path" ]]; then
+                _why_sc_raw="$(< "$_why_sc_path")"
+                _why_sc_word="${_why_sc_raw%%$sep*}"
+                if [[ "$_why_sc_raw" == *"$sep"* ]]; then
+                    _why_sc_detail="${_why_sc_raw#*$sep}"
+                fi
+                if file_mtime "$_why_sc_path"; then
+                    _why_sc_age=$(( tas_now - _file_mtime ))
+                    if (( tas_now - _file_mtime <= ${TMUX_FZF_STATUS_TTL:-900} )); then
+                        _why_sc_fresh=yes
+                    else
+                        _why_sc_fresh=no
+                    fi
+                fi
+            fi
+            {
+                printf 'pane: %s\n' "$pid"
+                printf 'target: %s\n' "$_ptarget"
+                printf 'session: %s\n' "$_psess"
+                # the window index, read back from the target: the list-panes
+                # field and the target can diverge in a stub, the target does
+                # not — the report stays consistent with its own target line
+                _why_widx="${_ptarget#*:}"; _why_widx="${_why_widx%%.*}"
+                printf 'window: %s\n' "${_why_widx:--}"
+                printf 'kind: %s\n' "$_why_kind"
+                printf 'path: %s\n' "$_ppath"
+                printf 'state: %s\n' "${state:--}"
+                printf 'detail: %s\n' "${pub_detail:--}"
+                if [[ -n "$_why_sc_word" || -n "$_why_sc_detail" || -n "$_why_sc_age" ]]; then
+                    printf 'sidecar: path=%s state=%s detail=%s age=%ss fresh=%s\n' \
+                        "$_why_sc_path" "${_why_sc_word:--}" "${_why_sc_detail:--}" \
+                        "$_why_sc_age" "${_why_sc_fresh:-?}"
+                else
+                    printf 'sidecar: absent\n'
+                fi
+                if [[ "${agent_kind_of[${_proot}]:-}" == "omp" ]]; then
+                    if [[ -n "$_why_tr_path" ]]; then
+                        printf 'transcript: path=%s age=%ss state=%s detail=%s\n' \
+                            "$_why_tr_path" "${_why_tr_age:-?}" \
+                            "${_why_tr_state:--}" "${_why_tr_detail:--}"
+                    else
+                        printf 'transcript: absent\n'
+                    fi
+                else
+                    printf 'transcript: n/a\n'
+                fi
+                printf 'title: text=%s rule=%s\n' "${_ptitle:--}" "${_why_title_rule:-none}"
+                if [[ -n "$_why_cap_seen" ]]; then
+                    printf 'capture: consulted=yes busy=%s ask=%s resample=%s lastout=%s lastout-age=%s\n' \
+                        "${_why_cap_busy:--}" "${_why_cap_ask:-no}" "${_why_cap_resample:--}" \
+                        "${_why_cap_lastout:-absent}" "${_why_cap_lastout_age:-absent}"
+                else
+                    printf 'capture: absent\n'
+                fi
+                if [[ -n "$_why_stuck_verdict" ]]; then
+                    printf 'stuck: pid=%s threshold=%ss verdict=%s\n' \
+                        "${_why_stuck_pid:--}" "${_why_stuck_thr:--}" "$_why_stuck_verdict"
+                    if [[ -n "$_why_stuck_sample" ]]; then
+                        printf 'stuck: sample=%ss seen=%ss ago\n' \
+                            "$_why_stuck_sample" "${_why_stuck_seen:-?}"
+                    fi
+                else
+                    printf 'stuck: none\n'
+                fi
+                if [[ -n "$_why_snooze_exp" ]]; then
+                    printf 'snooze: expiry=%s remaining=%ss\n' \
+                        "$_why_snooze_exp" "$(( _why_snooze_exp - tas_now ))"
+                else
+                    printf 'snooze: none\n'
+                fi
+                if [[ -n "$_why_ack_seen" ]]; then
+                    printf 'ack: epoch=%s age=%ss evidence=%s (%s) verdict=%s\n' \
+                        "${_why_ack_epoch:-?}" "${_why_ack_age:-?}" \
+                        "${_why_ack_evid:-absent}" "${_why_ack_src:-pane_last_output_time}" \
+                        "${_why_ack_verdict:-kept}"
+                elif [[ -n "$_why_ack_file" ]]; then
+                    if [[ "${_why_ack_epoch_raw:-}" =~ ^[0-9]+$ ]]; then
+                        printf 'ack: epoch=%s age=%ss consulted=no\n' \
+                            "$_why_ack_epoch_raw" "$(( tas_now - _why_ack_epoch_raw ))"
+                    else
+                        printf 'ack: consulted=no\n'
+                    fi
+                else
+                    printf 'ack: none\n'
+                fi
+                printf 'winner: %s — %s\n' "${_why_win:-none}" "$_why_sent"
+            } > "$why_trace_file"
         fi
     done <<< "$panes_raw"
     export pane_details nbusy snooze_pids pane_statuses_real
@@ -2648,6 +2913,31 @@ case "$mode" in
                 }
             }'
         ;;
+    why)
+        # .pane-render why <pane> — the state decision provenance report.
+        # The rust snapshot path runs the same state logic but records no
+        # trace, so why mode always takes the bash path.
+        pane_arg="${2:-}"
+        [ -n "$pane_arg" ] || { echo "usage: .pane-render why <pane>" >&2; exit 1; }
+        export TMUX_FZF_NO_RUST=1
+        why_pane="$pane_arg"
+        why_trace_file="$cache_dir/why.trace"
+        mkdir -p "$cache_dir" 2>/dev/null
+        : > "$why_trace_file" 2>/dev/null
+        compute_snapshot
+        # the pane must be in the server's pane list: an unknown id has no
+        # facts to report
+        if ! printf '%s\n' "$panes_raw" | awk -F "$sep" -v p="$pane_arg" '$1 == p { found = 1 } END { exit !found }'; then
+            echo "why: no such pane: $pane_arg" >&2
+            exit 1
+        fi
+        if [[ -s "$why_trace_file" ]]; then
+            cat "$why_trace_file"
+        else
+            echo "why: no facts for $pane_arg" >&2
+            exit 1
+        fi
+        ;;
     snooze)
         # .pane-render snooze <session-or-target> [duration] — the z key
         # and the CLI entry: toggle or set the session's snooze
@@ -2702,7 +2992,7 @@ case "$mode" in
         render_cached
         ;;
     *)
-        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query] | header [switch|join] | snooze <session-or-target> [duration] | snooze-expiry <session> | snoozes" >&2
+        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query] | header [switch|join] | why <pane> | snooze <session-or-target> [duration] | snooze-expiry <session> | snoozes" >&2
         exit 1
         ;;
 esac
