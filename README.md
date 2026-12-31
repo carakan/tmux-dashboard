@@ -270,6 +270,33 @@ bare number of minutes; the default (toggle without a duration) is
 `parked` state filter like any parked pane; the status segment and
 notifications stay silent until the deadline passes.
 
+### Unread-completion inbox
+
+A finished turn no longer vanishes when its `✓` ages out: every transition
+into `done` that the status tick observes is recorded in
+`${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/inbox` (one line per pane:
+`<pane><US><epoch><US><session><US><kind><US><detail>`, replaced on the next
+completion). The entry stays unread until you look at the pane or clear it —
+an `agent-hub.sh ack` (or the focus hooks) clears the matching entry, and
+`agent-hub.sh inbox clear [pane|all]` drops it explicitly. Recording runs
+independently of `TMUX_FZF_NOTIFY` (the notify cache is untouched when notify
+is off) and snoozed sessions record nothing, since they read `parked`.
+
+The **`inbox`** menu entry (default `TMUX_FZF_ORDER`, between `revive` and
+`search`) opens `scripts/inbox.sh`: a picker of unread completions; Enter
+switches to the pane and clears the entry, `[cancel]` does nothing. The shell
+side:
+
+```
+agent-hub.sh inbox            # list unread completions
+agent-hub.sh inbox count      # just the number
+agent-hub.sh inbox clear [%3|all]
+```
+
+The bash sidebar watch loop prints the newest unread completion under its
+header (`✓ <kind> in <session> finished <age> — <detail>`), so a completion
+off screen is still visible while the sidebar is open.
+
 ## MRU pane ordering
 
 The tree is ordered by **hierarchical MRU**: the most recently used pane pulls its window to the top of its session and its session to the top of the list; inside a group, index order rules. The list reads like Alt-Tab at every level.
@@ -668,6 +695,7 @@ bind-key C-a run-shell -b '#{TMUX_FZF_DIR}/scripts/agent-hub.sh list'
 | `list` | one line per live agent pane: id, target, path, kind, state |
 | `state <pane>` | the pane's state — sidecar first, inference otherwise |
 | `ack [pane\|all]` | record that you looked at the pane (no argument: the current one) — its needs-you/done attention clears until new evidence arrives; `all` acknowledges every ask/done pane at once |
+| `inbox [clear [pane\|all]\|count]` | unread completions: list them, clear one or all, or print the count — the persistent done inbox (see [Unread-completion inbox](#unread-completion-inbox)) |
 | `send <pane> <text>` | type `text` into the pane and press Enter — gated on the agents contract: `ask`, `stuck` and `running` refuse unless `TMUX_FZF_SEND_FORCE=1`, and the target is re-validated right before the write |
 | `wait <pane> [secs]` | block until the pane is no longer running (default 900 s) |
 | `spawn <kind> [path]` | start an agent in a new window and record the lineage |

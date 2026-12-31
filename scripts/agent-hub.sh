@@ -13,6 +13,11 @@
 #                                     needs-you/done attention clears until
 #                                     new evidence arrives; all acks every
 #                                     ask/done pane at once
+#   agent-hub.sh inbox [list|count|     the unread-completion inbox: list
+#                   clear [pane|all]]   the completions you have not seen
+#                                     yet, count them, or clear one pane's
+#                                     entry / all of them (no argument: the
+#                                     current pane)
 #   agent-hub.sh send <pane> <text>     type text into an agent and press Enter
 #                                     (gated: ask/stuck/running refuse unless
 #                                     TMUX_FZF_SEND_FORCE=1)
@@ -183,6 +188,144 @@ cmd_ack() {
     hub_ack_write "$pane" "$ts"
 }
 
+# ---------------------------------------------------------------------------
+# The unread-completion inbox (P0-8): the status tick records every
+# transition into done under $cache/tmux-fzf/inbox — one
+# "<pane id><US><epoch><US><session><US><kind><US><detail>" line per pane.
+# An entry is read when the ack cache (P0-7) holds an epoch at or after the
+# entry's — looking at the pane clears it — and entries for panes that no
+# longer exist are pruned best-effort (one liveness query; a failing query
+# prunes nothing). The recording lives in .pane-render's status tick and in
+# the rust board's segment; everything below is the reading side.
+# ---------------------------------------------------------------------------
+
+# The live unread entries: the store filtered by liveness and the ack
+# cache, newest first — one raw entry per line.
+hub_inbox_live() {
+    local f line rest epl eepoch ack_file ack_a alive=""
+    f="$cache/tmux-fzf/inbox"
+    [ -f "$f" ] || return 0
+    # best-effort liveness: one query, and a failing query prunes nothing
+    alive="$(tmux list-panes -a -F '#{pane_id}' 2>/dev/null)" || alive=""
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        epl="${line%%"$sep"*}"
+        rest="${line#*$sep}"
+        eepoch="${rest%%"$sep"*}"
+        case "$eepoch" in "" | *[!0-9]*) continue ;; esac
+        if [ -n "$alive" ] && ! printf '%s\n' "$alive" | grep -qxF "$epl"; then
+            continue    # the pane is gone: the entry goes with it
+        fi
+        # the ack marks the entry read: a look at or after the completion
+        ack_file="$cache/tmux-fzf/ack/$epl"
+        ack_a=""
+        if [ -f "$ack_file" ]; then
+            ack_a="$(head -1 "$ack_file" 2>/dev/null)"
+            case "$ack_a" in "" | *[!0-9]*) ack_a="" ;; esac
+        fi
+        if [ -n "$ack_a" ] && [ "$ack_a" -ge "$eepoch" ]; then
+            continue
+        fi
+        printf '%s\n' "$line"
+    done < "$f" | LC_ALL=C sort -t"$sep" -k2,2nr
+}
+
+# The age vocabulary of the notices: "2m"-style, never "N ago" — the line
+# already says "finished".
+hub_inbox_age() { # <epoch>
+    local e=$(( $(date +%s) - ${1:-0} ))
+    [ "$e" -ge 0 ] || e=0
+    if [ "$e" -lt 60 ]; then printf '%ss' "$e"
+    elif [ "$e" -lt 3600 ]; then printf '%sm' $(( e / 60 ))
+    elif [ "$e" -lt 86400 ]; then printf '%sh' $(( e / 3600 ))
+    else printf '%sd' $(( e / 86400 ))
+    fi
+}
+
+# The pane's "session:window.pane" target for a list line; the entry's
+# session alone when the pane's window no longer answers.
+hub_inbox_target() { # <pane> <session>
+    local t
+    t="$(tmux display-message -p -t "$1" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null)"
+    if [ -n "$t" ]; then printf '%s' "$t"; else printf '%s' "$2"; fi
+}
+
+# The off-screen notice (P0-8): one line naming the newest unread
+# completion — "✓ <kind> in <session> finished <age> — <detail clipped>" —
+# and nothing when the inbox is empty. The sidebar's watch loop prints it
+# under the header; the rust board renders the same line in its header.
+hub_inbox_notice() {
+    local line rest eepoch esess ekind edet age
+    line="$(hub_inbox_live | head -1)"
+    [ -n "$line" ] || return 0
+    rest="${line#*$sep}"
+    eepoch="${rest%%"$sep"*}"
+    rest="${rest#*$sep}"
+    esess="${rest%%"$sep"*}"
+    rest="${rest#*$sep}"
+    ekind="${rest%%"$sep"*}"
+    edet="${rest#*$sep}"
+    [ "${#edet}" -gt 60 ] && edet="${edet:0:60}…"
+    age="$(hub_inbox_age "$eepoch")"
+    printf '✓ %s in %s finished %s' "$ekind" "$esess" "$age"
+    [ -n "$edet" ] && printf ' — %s' "$edet"
+    printf '\n'
+    return 0
+}
+
+cmd_inbox() {
+    local sub="${1:-list}" pane target n line rest epl eepoch esess ekind edet
+    local f tmp
+    f="$cache/tmux-fzf/inbox"
+    tmp="$cache/tmux-fzf/inbox.tmp"
+    mkdir -p "$cache/tmux-fzf" 2>/dev/null
+    case "$sub" in
+        count)
+            n="$(hub_inbox_live | grep -c . 2>/dev/null)"
+            printf '%s\n' "${n:-0}"
+            ;;
+        clear)
+            target="${2:-}"
+            if [ "$target" = "all" ]; then
+                : > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null
+                return 0
+            fi
+            pane="${target:-$(tmux display-message -p '#{pane_id}' 2>/dev/null)}"
+            [ -n "$pane" ] || hub_die 'clear: no pane to clear'
+            # rewrite the store without the pane's entry — and without the
+            # pruned ones (dead panes, acknowledged entries): the live
+            # entries minus the target, written atomically
+            hub_inbox_live |
+                while IFS= read -r line; do
+                    [ "${line%%"$sep"*}" = "$pane" ] || printf '%s\n' "$line"
+                done > "$tmp" 2>/dev/null
+            mv -f "$tmp" "$f" 2>/dev/null
+            ;;
+        list | "")
+            n=0
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                epl="${line%%"$sep"*}"
+                rest="${line#*$sep}"
+                eepoch="${rest%%"$sep"*}"
+                rest="${rest#*$sep}"
+                esess="${rest%%"$sep"*}"
+                rest="${rest#*$sep}"
+                ekind="${rest%%"$sep"*}"
+                edet="${rest#*$sep}"
+                target="$(hub_inbox_target "$epl" "$esess")"
+                printf '%-6s %-14s %-8s finished %-5s %s\n' \
+                    "$epl" "$target" "$ekind" "$(hub_inbox_age "$eepoch")" "$edet"
+                n=$((n + 1))
+            done < <(hub_inbox_live)
+            [ "$n" -gt 0 ] || printf 'inbox: no unread completions\n'
+            ;;
+        *)
+            hub_die 'usage: agent-hub.sh inbox [list|count|clear [pane|all]]'
+            ;;
+    esac
+}
+
 cmd_send() {
     local pane="$1"
     shift
@@ -317,7 +460,11 @@ cmd_sidebar() {
         sidebar-watch)
             # the loop behind "sidebar open": a live agent list, refreshed
             while :; do
-                printf '\033[2J\033[Hagents — live · jump: M-k/M-j · quit: prefix d\n\n'
+                printf '\033[2J\033[Hagents — live · jump: M-k/M-j · quit: prefix d\n'
+                # the off-screen notice (P0-8): the newest unread completion
+                # when there is one — the completions you have not seen yet
+                hub_inbox_notice
+                printf '\n'
                     "$CURRENT_DIR/.pane-render" agents 2>/dev/null \
                     | while IFS="$sep" read -r id target path kind state parent orch apid detail; do
                     case "$state" in
@@ -550,6 +697,7 @@ case "${1:-}" in
     orchestrator) shift; cmd_orchestrator "$@" ;;
     state)     shift; cmd_state "$@" ;;
     ack)       shift; cmd_ack "$@" ;;
+    inbox)     shift; cmd_inbox "$@" ;;
     send)      shift; cmd_send "$@" ;;
     wait)      shift; cmd_wait "$@" ;;
     spawn)     shift; cmd_spawn "$@" ;;

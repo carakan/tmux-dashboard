@@ -2237,6 +2237,165 @@ notify_transitions() {
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# Unread-completion inbox (P0-8).
+#
+# A finished turn ages from done to ready after TMUX_FZF_DONE_SECS and the
+# segment forgets it; the inbox keeps the completion until the user looks at
+# the pane or clears it. This check rides the same status tick and the same
+# snapshot notify_transitions reads — one tick, one snapshot — and diffs
+# every pane's state against ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/
+# inbox-state, one "<pane id><TAB><state>" row per pane: a cache of its own,
+# never the notify-state file. Every transition INTO done (from any other
+# state, or a pane first seen done while the state cache exists — the very
+# first tick seeds everything and records nothing, like the notify diff)
+# appends one line to ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/inbox:
+# "<pane id><US><epoch><US><session><US><kind><US><detail>", one entry per
+# pane — a new completion replaces the pane's old entry — written atomically.
+# The detail is stripped of separators and capped at 80 characters, the same
+# clipping the notification message uses.
+#
+# The recording runs with or without TMUX_FZF_NOTIFY — the two features
+# share neither cache nor switch — and a snoozed session reads parked, never
+# done, so it never records. The Rust half (tmfzf-board's print_segment)
+# implements the same check on the same files.
+# ---------------------------------------------------------------------------
+inbox_record() {
+    local cache_dir cache_file inbox_file seeded=0
+    cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf"
+    cache_file="$cache_dir/inbox-state"
+    inbox_file="$cache_dir/inbox"
+    mkdir -p "$cache_dir" 2>/dev/null
+    # the seed gate: the state cache absent means the first tick — every
+    # pane seeds and nothing records, exactly like the notify diff
+    [[ -f "$cache_file" ]] && seeded=1
+
+    # The diff input: S = the session per pane (field 3 of the panes row),
+    # R = the pane's root pid (field 10), K = the kind per root (the agent
+    # names), D = the published detail per pane (already cut to the display
+    # width by the snapshot; separators flattened and capped at 80
+    # characters here), P = the state per pane.
+    local sin="" rin="" kin="" din="" p s d root
+    while IFS="$sep" read -r p _pt _ps _pw _pwn _pc _pd _pdt _pp root _rest; do
+        [ -n "$p" ] || continue
+        sin+="${p}${sep}${_ps}"$'\n'
+        rin+="${p}${sep}${root}"$'\n'
+    done <<< "$panes_raw"
+    while IFS="$sep" read -r root _apid kind; do
+        [ -n "$root" ] || continue
+        kin+="${root}${sep}${kind}"$'\n'
+    done <<< "$agent_names"
+    while IFS="$sep" read -r p d; do
+        [ -n "$p" ] || continue
+        d="${d//$'\n'/ }"
+        d="${d//$'\t'/ }"
+        d="${d//$sep/ }"
+        [ "${#d}" -gt 80 ] && d="${d:0:80}…"
+        din+="${p}${sep}${d}"$'\n'
+    done <<< "$pane_details"
+
+    # One awk pass reads the cache and the blocks: R<TAB>entry per recorded
+    # completion, C<TAB>pid<TAB>state per cache row — the rewritten cache
+    # holds exactly the panes the snapshot lists.
+    local tab=$'\x09' out line newc nrec e
+    out="$(
+        {
+            printf 'S\n%s\n' "$sin"
+            printf 'R\n%s\n' "$rin"
+            printf 'K\n%s\n' "$kin"
+            printf 'D\n%s\n' "$din"
+            printf 'P\n%s\n' "$pane_statuses"
+        } | awk -v sep="$sep" -v cache="$cache_file" -v seeded="$seeded" \
+            -v epoch="$(date +%s)" '
+            BEGIN {
+                FS = sep
+                # the previous state: "<pid><TAB><state>" rows; a missing
+                # file leaves the map empty and the seed gate keeps the
+                # first tick silent
+                while ((getline line < cache) > 0) {
+                    t = index(line, "\t")
+                    if (t > 1) prev[substr(line, 1, t - 1)] = substr(line, t + 1)
+                }
+                close(cache)
+                blk = ""
+                nrow = 0
+            }
+            $0 == "S" { blk = "S"; next }
+            $0 == "R" { blk = "R"; next }
+            $0 == "K" { blk = "K"; next }
+            $0 == "D" { blk = "D"; next }
+            $0 == "P" { blk = "P"; next }
+            blk == "S" { p = index($0, sep); if (p > 0) sess[substr($0, 1, p - 1)] = substr($0, p + 1); next }
+            blk == "R" { p = index($0, sep); if (p > 0) root[substr($0, 1, p - 1)] = substr($0, p + 1); next }
+            blk == "K" { p = index($0, sep); if (p > 0) kmap[substr($0, 1, p - 1)] = substr($0, p + 1); next }
+            blk == "D" { p = index($0, sep); if (p > 1) det[substr($0, 1, p - 1)] = substr($0, p + 1); next }
+            blk == "P" {
+                p = index($0, sep)
+                if (p == 0) next
+                pid = substr($0, 1, p - 1)
+                state = substr($0, p + 1)
+                nrow++
+                rpid[nrow] = pid
+                rstate[nrow] = state
+                if (state != "done") next
+                # the first tick seeds everything and records nothing, like
+                # the notify diff; after that the same done again stays
+                # silent, and a pane first seen done while the cache exists
+                # records
+                if (!seeded) next
+                if (pid in prev && prev[pid] == "done") next
+                kind = (pid in root && root[pid] in kmap) ? kmap[root[pid]] : "?"
+                printf "R\t%s\t%s\t%s\t%s\t%s\n", pid, epoch, sess[pid], kind, det[pid]
+            }
+            END {
+                for (i = 1; i <= nrow; i++) printf "C\t%s\t%s\n", rpid[i], rstate[i]
+            }'
+    )"
+
+    newc=""; nrec=""
+    while IFS= read -r line; do
+        case "$line" in
+            C"$tab"*) newc+="${line#C$tab}"$'\n' ;;
+            R"$tab"*)
+                # the entry rides tab separated out of the awk; the store
+                # keeps it unit separated (the detail carries no tab)
+                e="${line#R$tab}"
+                nrec+="${e//$'\t'/$sep}"$'\n'
+                ;;
+        esac
+    done <<< "$out"
+
+    # rewrite the state cache: pruned to the panes the snapshot lists, sorted
+    # for a deterministic file, written atomically through a temp file
+    printf '%s' "$newc" | LC_ALL=C sort > "$cache_file.tmp" 2>/dev/null \
+        && mv -f "$cache_file.tmp" "$cache_file" 2>/dev/null
+    [ -n "$nrec" ] || return 0
+
+    # append the records: one entry per pane — the pane's old entry is
+    # replaced — and write the store atomically through a temp file
+    local keep="" line2 eplid hit e
+    local -a repl=()
+    while IFS="$sep" read -r eplid _rest; do
+        [ -n "$eplid" ] || continue
+        repl+=("$eplid")
+    done <<< "$nrec"
+    keep=""
+    if [[ -f "$inbox_file" ]]; then
+        while IFS= read -r line2; do
+            [ -n "$line2" ] || continue
+            eplid="${line2%%"$sep"*}"
+            hit=""
+            for e in "${repl[@]}"; do
+                [ "$e" = "$eplid" ] && { hit=1; break; }
+            done
+            [ -n "$hit" ] || keep+="${line2}"$'\n'
+        done < "$inbox_file"
+    fi
+    printf '%s' "${keep}${nrec}" > "$inbox_file.tmp" 2>/dev/null \
+        && mv -f "$inbox_file.tmp" "$inbox_file" 2>/dev/null
+    return 0
+}
+
 # The state filter: which agent states the tree and the pickable rows show.
 # TMUX_FZF_PANE_STATE (comma separated) sets it for a run; the switch
 # picker's ctrl-x bind cycles it in place through the cache dir, and that
@@ -2421,6 +2580,10 @@ case "$mode" in
     status)
         compute_snapshot
         render_status
+        # the unread-completion inbox (P0-8) records transitions into done
+        # on this same tick — a side effect like the notifications below,
+        # and independent of them: it runs with or without TMUX_FZF_NOTIFY
+        inbox_record
         # opt-in transition push: the segment is already printed, and the
         # notifications ride this tick's snapshot alone — a side effect
         # that never changes what was printed

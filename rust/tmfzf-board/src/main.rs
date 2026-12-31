@@ -1048,6 +1048,9 @@ struct Snapshot {
     /// (pane id, real state) per pane that carries a state — the pre-pin
     /// state the notification diff reads
     notify_states: Vec<(String, String)>,
+    /// pane id -> agent kind: the inbox recording (P0-8) names the agent
+    /// kind in the entry it stores for a finished turn
+    kinds: std::collections::HashMap<String, String>,
 }
 
 fn print_snapshot() -> io::Result<()> {
@@ -1256,6 +1259,9 @@ fn build_snapshot() -> io::Result<Snapshot> {
     // the pre-pin states for the notification diff: a snoozed pane's real
     // state, so its transitions are judged against what it really is
     let mut pane_statuses_real: Vec<String> = Vec::new();
+    // pane id -> agent kind: the inbox recording (P0-8) names the kind in
+    // the entry it stores for a finished turn
+    let mut kinds: std::collections::HashMap<String, String> = Default::default();
     let mut pane_details: Vec<String> = Vec::new();
     // the pane ids whose running state came from the native process check:
     // the agents contract stays agent-only and skips them
@@ -1285,6 +1291,12 @@ fn build_snapshot() -> io::Result<Snapshot> {
         let _detail = &row[7];
         let path = &row[8];
         let root = &row[9];
+        // pane id -> agent kind for the inbox recording (P0-8): the root
+        // pid keys the process-tree agent detection; a pane the tree does
+        // not carry an agent for stays kindless and the readers print "?"
+        if let Some(k) = agent_kinds.get(root.as_str()) {
+            kinds.insert(pid.clone(), k.clone());
+        }
         let _ = (&target, &sess);
         let mut state = String::new();
         let mut finish_ts: Option<u64> = None;
@@ -1940,6 +1952,7 @@ fn build_snapshot() -> io::Result<Snapshot> {
                 Some((s[..p].to_string(), s[p + sep.len_utf8()..].to_string()))
             })
             .collect(),
+        kinds,
     })
 }
 
@@ -2666,6 +2679,10 @@ fn print_segment() -> io::Result<()> {
         out.push_str("\u{1b}[0m");
     }
     print!("{out}");
+    // the unread-completion inbox (P0-8): records transitions into done on
+    // this same tick — a side effect like the notifications below, and
+    // independent of them: it runs with or without TMUX_FZF_NOTIFY
+    inbox_record(&snap);
     // opt-in transition push: a side effect of this tick's snapshot — the
     // printed segment is untouched, and with TMUX_FZF_NOTIFY unset nothing
     // below runs at all
@@ -2956,6 +2973,206 @@ fn notify_transitions(snap: &Snapshot) {
     for m in &msgs {
         notify_fire(m);
     }
+}
+
+// ---------------------------------------------------- unread-completion inbox
+//
+// P0-8: the status tick records every transition INTO done — the same tick,
+// the same snapshot, a side effect of print_segment — under
+// ${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/inbox, one
+// "<pane id><US><epoch><US><session><US><kind><US><detail>" line per pane,
+// diffed against the inbox-state cache that lives next to the notify-state
+// one (never the notify file itself). The first tick seeds and records
+// nothing, the same done again stays silent, and a new completion replaces
+// the pane's old entry. The bash half (.pane-render inbox_record) implements
+// the same check on the same files, and the recording runs with or without
+// TMUX_FZF_NOTIFY.
+
+/// Strip a detail for the inbox store: separators and newlines flattened to
+/// spaces, capped at 80 characters with an ellipsis — the same clipping the
+/// notification message applies.
+fn inbox_clean_detail(d: &str) -> String {
+    let d: String = d
+        .chars()
+        .map(|c| if c == '\n' || c == '\t' || c == '\u{1f}' { ' ' } else { c })
+        .collect();
+    if d.chars().count() > 80 {
+        let mut cut: String = d.chars().take(80).collect();
+        cut.push('\u{2026}');
+        cut
+    } else {
+        d
+    }
+}
+
+/// Diff the snapshot's states against the inbox-state cache and append this
+/// tick's completions into the inbox store. The cache holds one
+/// "<pane id><TAB><state>" row per pane the snapshot lists and is rewritten
+/// atomically, pruned and sorted exactly like the notify-state one; the
+/// store keeps one entry per pane and is written atomically too.
+fn inbox_record(snap: &Snapshot) {
+    let cache_dir = cache_home().join("tmux-fzf");
+    let state_file = cache_dir.join("inbox-state");
+    let inbox_file = cache_dir.join("inbox");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    // the seed gate: the state cache absent means the first tick — every
+    // pane seeds and nothing records, exactly like the notify diff
+    let seeded = state_file.exists();
+    let mut prev: std::collections::HashMap<String, String> = Default::default();
+    if seeded {
+        if let Ok(text) = std::fs::read_to_string(&state_file) {
+            for line in text.lines() {
+                if let Some(t) = line.find('\t') {
+                    if t > 0 {
+                        prev.insert(line[..t].to_string(), line[t + 1..].to_string());
+                    }
+                }
+            }
+        }
+    }
+    let now = now_epoch();
+    let mut records: Vec<String> = Vec::new();
+    let mut repl: Vec<String> = Vec::new();
+    let mut new: Vec<(String, String)> = Vec::new();
+    for (pid, state) in &snap.statuses {
+        new.push((pid.clone(), state.clone()));
+        if state != "done" {
+            continue;
+        }
+        // the first tick seeds everything and records nothing, like the
+        // notify diff; after that the same done again stays silent, and a
+        // pane first seen done while the cache exists records
+        if !seeded {
+            continue;
+        }
+        match prev.get(pid.as_str()) {
+            Some(p) if p == "done" => continue,
+            _ => {}
+        }
+        let sess = snap.sessions.get(pid.as_str()).cloned().unwrap_or_default();
+        let kind = snap
+            .kinds
+            .get(pid.as_str())
+            .cloned()
+            .unwrap_or_else(|| "?".to_string());
+        let det = match snap.details.get(pid.as_str()) {
+            Some(d) => inbox_clean_detail(d),
+            None => String::new(),
+        };
+        records.push(format!("{pid}\u{1f}{now}\u{1f}{sess}\u{1f}{kind}\u{1f}{det}"));
+        repl.push(pid.clone());
+    }
+    // rewrite the state cache: pruned to the panes the snapshot lists,
+    // sorted for a deterministic file, written atomically through a temp file
+    let mut lines: Vec<String> = new.iter().map(|(p, s)| format!("{p}\t{s}")).collect();
+    lines.sort();
+    let body = if lines.is_empty() {
+        String::new()
+    } else {
+        lines.join("\n") + "\n"
+    };
+    let tmp = state_file.with_file_name("inbox-state.tmp");
+    if std::fs::write(&tmp, &body).is_ok() {
+        let _ = std::fs::rename(&tmp, &state_file);
+    }
+    if records.is_empty() {
+        return;
+    }
+    // append the records: one entry per pane — the pane's old entry is
+    // replaced — and write the store atomically through a temp file
+    let mut keep: Vec<String> = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(&inbox_file) {
+        for line in text.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let epl = line.split('\u{1f}').next().unwrap_or_default();
+            if !repl.iter().any(|p| p == epl) {
+                keep.push(line.to_string());
+            }
+        }
+    }
+    let mut out = keep.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    for r in &records {
+        out.push_str(r);
+        out.push('\n');
+    }
+    let tmp = inbox_file.with_file_name("inbox.tmp");
+    if std::fs::write(&tmp, out).is_ok() {
+        let _ = std::fs::rename(&tmp, &inbox_file);
+    }
+}
+
+/// The newest unread completion as one notice line, when there is one
+/// (P0-8): the inbox store filtered by the ack cache (a look at or after
+/// the completion marks the entry read) and by live panes, the newest
+/// entry first. The bash half (agent-hub.sh hub_inbox_notice) applies the
+/// same rule for the sidebar watch loop; the board header renders this
+/// line until the completion is seen.
+fn inbox_notice_line() -> Option<String> {
+    let cache = cache_home().join("tmux-fzf");
+    let text = std::fs::read_to_string(cache.join("inbox")).ok()?;
+    // best-effort liveness: one query, and a failing query prunes nothing
+    let alive: Option<std::collections::HashSet<String>> =
+        tmux_cmd(&["list-panes", "-a", "-F", "#{pane_id}"]).map(|out| {
+            out.lines().map(|l| l.trim().to_string()).collect()
+        });
+    let ack_dir = cache.join("ack");
+    let now = now_epoch();
+    let mut best: Option<(u64, String)> = None;
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\u{1f}').collect();
+        if f.len() < 4 {
+            continue;
+        }
+        let (pid, epoch_s, sess, kind) = (f[0], f[1], f[2], f[3]);
+        let detail = f.get(4).copied().unwrap_or_default();
+        let epoch: u64 = match epoch_s.parse() {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        if let Some(set) = &alive {
+            if !set.contains(pid) {
+                continue;
+            }
+        }
+        // the ack marks the entry read: a look at or after the completion
+        if let Ok(ack) = std::fs::read_to_string(ack_dir.join(pid)) {
+            if let Ok(a) = ack.trim().parse::<u64>() {
+                if a >= epoch {
+                    continue;
+                }
+            }
+        }
+        if best.as_ref().map(|(e, _)| epoch >= *e).unwrap_or(true) {
+            let age = now.saturating_sub(epoch);
+            let ago = if age < 60 {
+                format!("{age}s")
+            } else if age < 3600 {
+                format!("{}m", age / 60)
+            } else if age < 86400 {
+                format!("{}h", age / 3600)
+            } else {
+                format!("{}d", age / 86400)
+            };
+            let det: String = if detail.chars().count() > 60 {
+                let mut cut: String = detail.chars().take(60).collect();
+                cut.push('\u{2026}');
+                cut
+            } else {
+                detail.to_string()
+            };
+            let mut msg = format!("✓ {kind} in {sess} finished {ago}");
+            if !det.is_empty() {
+                msg.push_str(&format!(" — {det}"));
+            }
+            best = Some((epoch, msg));
+        }
+    }
+    best.map(|(_, m)| m)
 }
 
 // ------------------------------------------------------------- quota parsers
@@ -3701,6 +3918,9 @@ fn main() -> io::Result<()> {
     }
 
     let mut agents = fetch().unwrap_or_default();
+    // the off-screen notice (P0-8): the newest unread completion, refreshed
+    // on the snapshot cadence — the header carries it until it is seen
+    let mut inbox_note = inbox_notice_line();
     let mut last = Instant::now() - REFRESH;
     let mut tick: u64 = 0;
     let mut sel = ListState::default();
@@ -3742,6 +3962,7 @@ fn main() -> io::Result<()> {
                                 if let Some(fresh) = fetch() {
                                     agents = fresh;
                                 }
+                                inbox_note = inbox_notice_line();
                                 last = Instant::now();
                             }
                             KeyCode::Char('j') | KeyCode::Down => sel.select(Some(if n == 0 {
@@ -3823,6 +4044,7 @@ fn main() -> io::Result<()> {
                 if let Some(fresh) = fetch() {
                     agents = fresh;
                 }
+                inbox_note = inbox_notice_line();
                 let c = counts(&agents);
                 hist_run.push_back(c[1] as u64);
                 hist_ask.push_back(c[2] as u64);
@@ -3869,19 +4091,29 @@ fn main() -> io::Result<()> {
                         Style::default().fg(Color::Green),
                     ),
                 ]),
-                None => Line::from(vec![
-                    Span::styled(
+                None => {
+                    let mut spans = vec![Span::styled(
                         " tmux-fzf board ",
                         Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!(
-                            "{} stuck  {} running  {} asking  {} ready   {hints}",
-                            c[0], c[1], c[2], c[3]
-                        ),
+                    )];
+                    spans.push(Span::styled(
+                        format!("{} stuck  {} running  {} asking  {} ready", c[0], c[1], c[2], c[3]),
                         Style::default().fg(Color::DarkGray),
-                    ),
-                ]),
+                    ));
+                    // the off-screen notice (P0-8): the newest unread
+                    // completion rides the header in green until seen
+                    if let Some(n) = &inbox_note {
+                        spans.push(Span::styled(
+                            format!("   {n}"),
+                            Style::default().fg(Color::Green),
+                        ));
+                    }
+                    spans.push(Span::styled(
+                        format!("   {hints}"),
+                        Style::default().fg(Color::DarkGray),
+                    ));
+                    Line::from(spans)
+                }
             };
             let header = Paragraph::new(head)
                 .block(
