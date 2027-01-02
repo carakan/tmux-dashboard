@@ -3252,7 +3252,7 @@ cache_write() {
 # cache, so the next open seeds fzf from files (PERF-1). Temp file plus
 # rename: the same atomicity cache_write gives the picker's own dir.
 persist_picker_cache() {
-    local f content
+    local f content flt srv
     [[ -d "$cache_dir" ]] || return 0
     mkdir -p "$picker_cache" 2>/dev/null || return 0
     for f in tree picks legend stamp index; do
@@ -3261,6 +3261,24 @@ persist_picker_cache() {
         printf '%s\n' "$content" > "$picker_cache/$f.tmp" 2>/dev/null \
             && mv -f "$picker_cache/$f.tmp" "$picker_cache/$f" 2>/dev/null
     done
+    # The state filter the tree was rendered under travels with it (L4), so
+    # the next open seeds tree and filter in agreement. An unfiltered render
+    # clears a filter an earlier one left behind, rather than inheriting it.
+    flt="$(state_filter)"
+    if [[ -n "$flt" ]]; then
+        printf '%s\n' "$flt" > "$picker_cache/state_filter.tmp" 2>/dev/null \
+            && mv -f "$picker_cache/state_filter.tmp" "$picker_cache/state_filter" 2>/dev/null
+    else
+        rm -f "$picker_cache/state_filter" 2>/dev/null
+    fi
+    # The server identity (L3), so the next open seeds only from this server's
+    # cache: rows a restarted or other server left behind fall back to the
+    # quick list instead of flashing. One cheap probe, like the seed gate.
+    srv="$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#{socket_path} #{pid}' 2>/dev/null)"
+    if [[ -n "$srv" ]]; then
+        printf '%s\n' "$srv" > "$picker_cache/server.tmp" 2>/dev/null \
+            && mv -f "$picker_cache/server.tmp" "$picker_cache/server" 2>/dev/null
+    fi
 }
 
 # spawn_refresh — kick ONE detached full refresh unless one is already in

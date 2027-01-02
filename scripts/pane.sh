@@ -114,11 +114,39 @@ else
         # The full board replaces the seed through the start:reload bind
         # below, and every later refresh keeps the cache dir warm.
         picker_cache="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/pane-picker"
+        seed_ok=0
         if [[ -f "$picker_cache/tree" && -f "$picker_cache/picks" && -f "$picker_cache/legend" \
             && -f "$picker_cache/stamp" && -f "$picker_cache/index" ]]; then
+            # The cache is per-user and shared across tmux servers, so trust
+            # it only while it is young (the stamp is newer than
+            # TMUX_FZF_PANE_SEED_MAX_AGE, default 120 s) and was written by
+            # the server that is up now (the stored server identity matches a
+            # cheap probe). A stale or foreign cache — after a server restart,
+            # another server, or a long absence — seeds the quick list; the
+            # full board rides the start:reload either way.
+            seed_max_age="${TMUX_FZF_PANE_SEED_MAX_AGE:-120}"
+            [[ "$seed_max_age" =~ ^[0-9]+$ ]] || seed_max_age=120
+            seed_stamp="$(< "$picker_cache/stamp")"
+            [[ "$seed_stamp" =~ ^[0-9]+$ ]] || seed_stamp=0
+            seed_server=""
+            [[ -f "$picker_cache/server" ]] && seed_server="$(< "$picker_cache/server")"
+            now_server=""
+            [[ -n "$seed_server" ]] \
+                && now_server="$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#{socket_path} #{pid}' 2>/dev/null)"
+            if [[ -n "$now_server" && "$now_server" == "$seed_server" ]] \
+                && (( $(date +%s) - seed_stamp <= seed_max_age )); then
+                seed_ok=1
+            fi
+        fi
+        if (( seed_ok )); then
             for f in tree picks legend stamp index; do
                 printf '%s\n' "$(<"$picker_cache/$f")" > "$pane_cache/$f"
             done
+            # The filter the cached tree was rendered under travels with it
+            # (L4), so the seed and the start:reload refresh agree; a cache
+            # without the file simply seeds unfiltered.
+            [[ -f "$picker_cache/state_filter" ]] \
+                && printf '%s\n' "$(<"$picker_cache/state_filter")" > "$pane_cache/state_filter"
             tree="$(< "$pane_cache/tree")"
             # the [cancel] row .pane-render appends to every list it prints:
             # field 1 the literal target the handler compares against, field

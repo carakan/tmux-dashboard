@@ -92,9 +92,12 @@ What landed:
   picker cache around switch/join (`seed_picker_cache` in `test/lib.sh`),
   `state-filter.t.sh` / `state-lifecycle.t.sh` seeded alike.
 
-Known limits / follow-ups: the persistent cache has no age limit (stale rows
-can flash for ~one refresh on a cold start after days); `quick` does not
-persist to `pane-picker/` (the first full refresh does); a direct
+Known limits / follow-ups: the seed is gated on its age
+(`TMUX_FZF_PANE_SEED_MAX_AGE`, default 120 s) and the tmux server identity
+(a `server` file) — a stale or foreign cache seeds `quick` instead of
+flashing rows (L3, fixed); the ctrl-x filter persists with the tree it
+filtered and is cleared by an unfiltered render (L4, fixed). `quick` does
+not persist to `pane-picker/` (the first full refresh does); a direct
 `.pane-render auto` without `TMUX_FZF_PANE_CACHE` spawns a refresh into a
 temp dir its EXIT trap removes (only a CLI-usage edge case).
 

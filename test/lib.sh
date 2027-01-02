@@ -42,11 +42,13 @@ for _v in TMUX_FZF_OPTIONS TMUX_FZF_BIN TMUX_FZF_PANE_FORMAT TMUX_FZF_WINDOW_FOR
           STUB_SESSION_NAME \
           STUB_HAVE_DEAD STUB_CURL_CODE STUB_GIT_PATH STUB_LAST_OUT \
           STUB_CLIENT_TTYS STUB_FOCUS_TTY STUB_FOCUS_PANE STUB_NOTIFY_LOG \
+          STUB_SERVER_IDENTITY \
           STUB_LAST_OUT_0 STUB_LAST_OUT_1 STUB_LAST_OUT_2 STUB_LAST_OUT_3 \
           STUB_LAST_OUT_4 STUB_LAST_OUT_5 \
           STUB_PANE_TITLE STUB_PANE_TITLE_0 STUB_PANE_TITLE_1 STUB_PANE_TITLE_2 \
           STUB_PANE_TITLE_3 STUB_PANE_TITLE_4 STUB_PANE_TITLE_5 \
-          TMUX_FZF_DONE_SECS \
+          TMUX_FZF_DONE_SECS TMUX_FZF_PANE_STATE \
+          TMUX_FZF_PANE_SEED_MAX_AGE \
           TMUX_FZF_GLYPH_READY TMUX_FZF_COLOR_READY TMUX_FZF_GLYPH_IDLE \
           TMUX_FZF_COLOR_IDLE; do
     unset "$_v"
@@ -121,6 +123,11 @@ case "\$1" in
             *'#{session_name}'*) echo "\${STUB_SESSION_NAME:-dev}" ;;
             *'#{pane_pid}'*) echo "\${STUB_PANE_PID:-5014}" ;;
             *'#{pane_current_path}'*) echo "\${STUB_PANE_PATH:-\$HOME/w3}" ;;
+            # L3 fixture: the server-identity probe (#{socket_path} #{pid})
+            # pane.sh's seed gate and .pane-render's persist run.
+            # STUB_SERVER_IDENTITY overrides the answer so a case can pose
+            # as a different tmux server.
+            *'#{socket_path}'*) echo "\${STUB_SERVER_IDENTITY:-/tmp/tmux-1000/stub 4242}" ;;
             # Free-text messages (no -p format) print nothing, like real tmux —
             # the cleanup report must not leak into the caller's stdout.
             *'tmux-fzf cleanup:'*) : ;;
