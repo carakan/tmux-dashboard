@@ -8,6 +8,10 @@
 sep=$'\x1f'
 stub_tmux   # %3 running (dev), %5 ready (ops); no sidecar
 export HOME="$SANDBOX"
+# PERF-2: %4's frozen spinner needs a trusted sample, or a first capture with
+# a busy token reads running provisionally and ops leaks into the running
+# filter
+cap_seed %4 '⣾' 5 "⣾ thinking"$'\n'"esc to interrupt"
 
 # a running-only filter: the dev tree survives with its running pane, ops —
 # which has none — disappears entirely

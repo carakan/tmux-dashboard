@@ -49,6 +49,10 @@ quiet_for() { # quiet_for — give any (wrongly) fired send a chance to land
 }
 
 # --- 1. the first run with the switch on seeds the cache and fires nothing
+# the frozen-spinner fixture (%4) must read done from the seed tick: its cap
+# sample is pre-seeded so the rotation check judges it immediately instead of
+# reading running provisionally
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
 printf 'working\n' > "$TAS/dev_%3.status"
 printf 'working\n' > "$TAS/ops_%5.status"
 tick

@@ -79,11 +79,19 @@ fi
 #    an old one it ages out to ready. The persistent capture sample from the
 #    loop above holds a different frame — which would prove rotation between
 #    two refreshes — so drop it first: this phase starts with no history.
+#    The first refresh after the drop reads running provisionally (the
+#    three-line sample it stores lets the next refresh, at most two seconds
+#    away, judge); age the stored sample into the trusted window and the
+#    frozen frame is demoted.
 rm -rf "$XDG_CACHE_HOME/tmux-fzf/cap"
 export STUB_FRAMES="⣠ ⣠ ⣠ ⣠"
 echo 0 > "$SANDBOX/.spinc"
 st=$(STUB_LAST_OUT_5=$(date +%s) state_of %5)
+assert_eq "the first refresh reads a cold sample running" "running" "$st"
+age_cap_sample "$XDG_CACHE_HOME/tmux-fzf/cap/%5" 5
+st=$(STUB_LAST_OUT_5=$(date +%s) state_of %5)
 assert_eq "a frozen omp spinner frame is demoted to done" "done" "$st"
+age_cap_sample "$XDG_CACHE_HOME/tmux-fzf/cap/%5" 5
 st=$(STUB_LAST_OUT_5=$(( $(date +%s) - 120 )) state_of %5)
 assert_eq "an aged frozen spinner frame reads ready" "ready" "$st"
 unset STUB_FRAMES STUB_LAST_OUT_5

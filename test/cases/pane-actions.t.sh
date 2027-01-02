@@ -50,6 +50,12 @@ STUB
 }
 write_fzf
 
+# The frozen-spinner fixture (%4) reads done in every run: seed its cap
+# sample so the rotation check judges it instead of reading running
+# provisionally on the first run and done on later ones — the swap list is
+# rebuilt between the two picker runs and must not flip underneath it
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
+
 # Clear the per-run state: the fzf counters, the captured lists and the answer
 # queue. run_action truncates the tmux log.
 reset() {

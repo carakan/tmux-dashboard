@@ -104,14 +104,18 @@ cat > "$SANDBOX/struct/%3.frames" <<'EOF'
 EOF
 check_state "alternating ⏺ and · lines read running" %3 running
 
-# 4. a frozen ⏺ line is a remnant, not a turn: the stable second capture
-#    demotes it — done inside the window, ready after it
+# 4. a frozen ⏺ line is a remnant, not a turn: an identical cap sample (same
+#    token, same screen fingerprint) demotes it — done inside the window,
+#    ready after it. The sample is planted ahead of the check: a cold sample
+#    reads running provisionally first and clears on the next refresh.
 reset_fix
 printf '⏺ Running tests…\n  42 passed\n' > "$SANDBOX/struct/%3.txt"
+cap_seed %3 ⏺ 5 $'⏺ Running tests…\n  42 passed'
 STUB_LAST_OUT_3=$(date +%s) \
     check_state "a frozen ⏺ line is demoted to done" %3 done
 reset_fix
 printf '⏺ Running tests…\n  42 passed\n' > "$SANDBOX/struct/%3.txt"
+cap_seed %3 ⏺ 5 $'⏺ Running tests…\n  42 passed'
 STUB_LAST_OUT_3=$(( $(date +%s) - 120 )) \
     check_state "an aged frozen ⏺ line reads ready" %3 ready
 

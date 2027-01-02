@@ -124,14 +124,17 @@ unset STUB_GIT_PATH STUB_PANE_PATH_4
 
 # --- 2. the spinner-token capture sample ------------------------------------
 # %5 is the agent whose capture the wrapper makes controllable; the sleep
-# stub logs the re-sample instead of blocking the test, so both the state and
-# whether the 0.35s sleep was paid are observable
+# stub logs every sleep a snapshot pays (the snapshot must never sleep — the
+# git stub's zero-delay sleep is a fixture artifact), and the tmux stub logs
+# every capture so "one capture, no re-sample" is observable. The sample is
+# the three-line form: timestamp, busy token, screen fingerprint.
 mv "$STUB_BIN/tmux" "$STUB_BIN/tmux.real"
 cat > "$STUB_BIN/tmux" <<EOF
 #!/usr/bin/env bash
 if [ "\$1" = capture-pane ]; then
+    printf '%s\n' "\$*" >> "$SANDBOX/cap.log"
     # %5 answers with the controllable frame; every other pane captures
-    # empty, so no other agent pane pays a re-sample during the check
+    # empty, so no other agent pane enters the sample check
     case "\$*" in
         *"-t %5"*)
             printf '%s\n' "\${STUB_CAP_LINE:-⠙}"
@@ -157,68 +160,123 @@ capdir="$XDG_CACHE_HOME/tmux-fzf/cap"
 mkdir -p "$capdir"
 now=$(date +%s)
 
-# a recent sample carrying a different spinner token proves rotation: running
-# without paying the sleep
-printf '%s\n⠋\n' "$((now - 5))" > "$capdir/%5"
-: > "$SANDBOX/sleep.log"
+no_sleep() { # no_sleep — the snapshot paid no sleep at all
+    if grep -v '^0$' "$SANDBOX/sleep.log" 2>/dev/null | grep -q .; then
+        TESTS_FAIL=$((TESTS_FAIL+1))
+        echo "  FAIL $1: $(grep -v '^0$' "$SANDBOX/sleep.log" | tr '\n' ' ')"
+    else
+        TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   $1"
+    fi
+}
+one_capture() { # one_capture — %5 was captured exactly once: no re-sample
+    local n; n=$(grep -c -- '-t %5' "$SANDBOX/cap.log" 2>/dev/null)
+    [ "$n" = "1" ] \
+        && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   $1"; } \
+        || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL $1 ($n captures of %5)"; }
+}
+
+# a cold sample: running provisionally, the snapshot never sleeps, and the
+# refresh stores the three-line sample (timestamp, token, screen fingerprint)
+# for the next refresh to judge
+rm -f "$capdir/%5"
+: > "$SANDBOX/sleep.log"; : > "$SANDBOX/cap.log"
 st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
-assert_eq "a differing recent spinner token reads running" "running" "$st"
-if grep -q '0\.35' "$SANDBOX/sleep.log"; then
-    TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the rotating pane still paid the re-sample sleep"
-else
-    TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a proven rotating pane skips the re-sample sleep"
-fi
+assert_eq "a cold sample reads running provisionally" "running" "$st"
+no_sleep "the cold snapshot never sleeps"
+one_capture "the cold pane is captured once: no re-sample"
 assert_eq "the sample stores the spinner token, not the capture" "⠙" "$(sed -n 2p "$capdir/%5")"
 [[ "$(sed -n 1p "$capdir/%5")" =~ ^[0-9]+$ ]] && [ "$(sed -n 1p "$capdir/%5")" -ge "$now" ] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the sample carries its timestamp"; } \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the sample timestamp is missing"; }
+[[ "$(sed -n 3p "$capdir/%5")" =~ ^[0-9]+$ ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the sample carries the screen fingerprint"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the sample fingerprint is missing"; }
+[ "$(wc -l < "$capdir/%5" | tr -d ' ')" = "3" ] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the sample is the three-line form"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the sample is not three lines"; }
 
-# an identical token proves nothing: sleep once and see the frozen frame
-printf '%s\n⠙\n' "$((now - 5))" > "$capdir/%5"
-: > "$SANDBOX/sleep.log"
+# an identical token AND fingerprint in a trusted sample: the frozen remnant
+# is not running, and the snapshot still never sleeps
+age_cap_sample "$capdir/%5" 5
+: > "$SANDBOX/sleep.log"; : > "$SANDBOX/cap.log"
 st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
-grep -q '0\.35' "$SANDBOX/sleep.log" \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   an identical token falls back to the re-sample sleep"; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL an identical token skipped the sleep"; }
 [ "$st" != "running" ] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a frozen spinner is not running"; } \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a frozen spinner read running"; }
+no_sleep "the frozen snapshot never sleeps"
+one_capture "the frozen pane is captured once: no re-sample"
 
-# unrelated output changing does not read as rotation: the token is equal,
-# only the rest of the screen moved
-printf '%s\n⠙\n' "$((now - 5))" > "$capdir/%5"
+# the same token with a changed screen: the screen is still changing, so the
+# pane reads running — the old sleep re-sample could not tell this apart from
+# rotation, and the fingerprint does
+age_cap_sample "$capdir/%5" 5
 : > "$SANDBOX/sleep.log"
 st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙' STUB_CAP_EXTRA='elapsed 42s')
-grep -q '0\.35' "$SANDBOX/sleep.log" \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a changed screen with the same token is not rotation"; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a changed screen with the same token skipped the sleep"; }
-[ "$st" != "running" ] \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   same token plus screen change stays not running"; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL same token plus screen change read running"; }
+assert_eq "a changed screen with the same token reads running" "running" "$st"
+no_sleep "the screen-change check never sleeps"
 
-# a stale sample (older than the 30s window) is not trusted: sleep
-printf '%s\n⠋\n' "$((now - 120))" > "$capdir/%5"
+# a differing token in a trusted sample proves rotation: running
+printf '%s\n⠋\n0\n' "$(( $(date +%s) - 5 ))" > "$capdir/%5"
 : > "$SANDBOX/sleep.log"
 st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
-grep -q '0\.35' "$SANDBOX/sleep.log" \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale sample falls back to the sleep"; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale sample skipped the sleep"; }
-[ "$st" != "running" ] \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale sample does not read running" ; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale sample read running"; }
+assert_eq "a differing recent spinner token reads running" "running" "$st"
+no_sleep "the rotating snapshot never sleeps"
+assert_eq "the sample stores the fresh token" "⠙" "$(sed -n 2p "$capdir/%5")"
 
-# the rust half reads the same token sample the bash half writes, and writes
-# the same two-line format for the bash half
+# a stale sample (older than the 30s window) is not trusted: running
+# provisionally, and the refresh replaces it with a fresh one
+printf '%s\n⠙\n0\n' "$(( $(date +%s) - 120 ))" > "$capdir/%5"
+: > "$SANDBOX/sleep.log"
+st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
+assert_eq "a stale sample reads running provisionally" "running" "$st"
+no_sleep "the stale snapshot never sleeps"
+[[ "$(sed -n 1p "$capdir/%5")" -ge "$(date +%s)" ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the stale sample is refreshed"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the stale sample was not refreshed"; }
+
+# the legacy two-line form carries no fingerprint: the same token reads
+# running provisionally and is replaced by the three-line form; a differing
+# token reads running
+printf '%s\n⠙\n' "$(( $(date +%s) - 5 ))" > "$capdir/%5"
+: > "$SANDBOX/sleep.log"
+st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
+assert_eq "a legacy two-line sample reads running provisionally" "running" "$st"
+no_sleep "the legacy snapshot never sleeps"
+[[ "$(sed -n 3p "$capdir/%5")" =~ ^[0-9]+$ ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the legacy sample is replaced by the three-line form"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the legacy sample survived"; }
+
+printf '%s\n⠋\n' "$(( $(date +%s) - 5 ))" > "$capdir/%5"
+: > "$SANDBOX/sleep.log"
+st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
+assert_eq "a legacy sample with a differing token reads running" "running" "$st"
+
+# the rust half reads and writes the same sample format: a cold sample reads
+# running, an identical sample is frozen, and its fingerprint is the one the
+# bash half computes for the same screen (cross-half parity)
 if [ -x "$RUST_BIN" ]; then
-    printf '%s\n⠋\n' "$((now - 5))" > "$capdir/%5"
+    rm -f "$capdir/%5"
+    : > "$SANDBOX/sleep.log"; : > "$SANDBOX/cap.log"
     st=$(state_of %5 STUB_CAP_LINE='⠙')
-    assert_eq "rust honours the shared spinner-token sample" "running" "$st"
-    printf '%s\n⠙\n' "$((now - 5))" > "$capdir/%5"
+    assert_eq "rust reads a cold sample provisionally running" "running" "$st"
+    [[ "$(sed -n 3p "$capdir/%5")" =~ ^[0-9]+$ ]] \
+        && [ "$(wc -l < "$capdir/%5" | tr -d ' ')" = "3" ] \
+        && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   rust writes the three-line sample"; } \
+        || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL rust did not write the three-line sample"; }
+    age_cap_sample "$capdir/%5" 5
+    : > "$SANDBOX/cap.log"
     st=$(state_of %5 STUB_CAP_LINE='⠙')
     [ "$st" != "running" ] \
-        && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   rust's identical token falls back to the sleep"; } \
-        || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL rust's identical token read running"; }
-    assert_eq "rust writes the same timestamp+token sample" "⠙" "$(sed -n 2p "$capdir/%5")"
+        && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   rust's identical token+fingerprint is not running"; } \
+        || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL rust's identical sample read running"; }
+    one_capture "rust captures the frozen pane once: no sleep, no re-sample"
+    # the rust-written fingerprint is the one the bash half computes: the
+    # bash half judges the same screen frozen too
+    age_cap_sample "$capdir/%5" 5
+    st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
+    [ "$st" != "running" ] \
+        && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   bash honours the rust-written frozen sample"; } \
+        || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL bash disagreed with the rust fingerprint"; }
 fi
 
 finish "perf.t.sh"

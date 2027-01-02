@@ -36,7 +36,11 @@ render_env() { # render_env VAR=val ...
 # --- the default fixture: a fresh finish is done, an old one is ready --------
 # %4 is the frozen-spinner fixture (the turn just ended: last output now);
 # %5 is the idle wrapper agent (last output long ago). done is ✓, ready is 󰺃.
+# The frozen remnant is judged by the cap sample, not by a re-sample sleep:
+# seed %4's sample so the first render already resolves it (a cold sample
+# would read running provisionally first and clear on the next refresh).
 rm -rf "$TMUX_FZF_PANE_CACHE"; mkdir -p "$TMUX_FZF_PANE_CACHE"
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
 out=$(render)
 assert_contains "the snapshot asks tmux for pane_last_output_time" "pane_last_output_time" "$(cat "$STUB_TMUX_LOG")"
 assert_contains "a fresh finished pane renders the done icon" "claude $DONE" "$out"

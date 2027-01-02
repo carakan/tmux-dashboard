@@ -231,6 +231,10 @@ rm -rf "$W3DIR"
 
 # --- with no transcript, the capture heuristic still runs -------------------
 rm -rf "$OMPDIR" "$TAS/panes/ops_%4.status" "$XDG_CACHE_HOME/tmux-fzf/omp/%4"
+# PERF-2: a capture with a busy token and no trusted sample reads running
+# provisionally; seed %4's frozen-spinner sample so the capture heuristic
+# judges it as the finished remnant it is (stub capture: "⣾ thinking")
+cap_seed %4 '⣾' 5 "⣾ thinking"$'\n'"esc to interrupt"
 out=$(render)
 line=$(line_of "$out" 'ops:0.0')
 assert_contains "with no transcript the capture heuristic still runs" "omp $DONE" "$line"

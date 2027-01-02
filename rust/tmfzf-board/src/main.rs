@@ -257,6 +257,20 @@ fn busy_struct(captured: &str) -> &'static str {
     }
     ""
 }
+/// FNV-1a/32 over the captured screen's bytes: the compact fingerprint the
+/// per-pane cap sample stores beside the busy token. Two refreshes that saw
+/// the same token AND the same fingerprint saw the same screen — a frozen
+/// remnant; a differing fingerprint means the screen is still changing even
+/// when the spinner frame itself did not move. Mirrors the bash half's
+/// cap_fingerprint: the same bytes, the same 32-bit FNV multiply-wrap.
+fn cap_fingerprint(text: &str) -> u32 {
+    let mut h: u32 = 2166136261;
+    for &b in text.as_bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    h
+}
 /// Structural ask detection (recon's pane_status, src/session.rs:1143,1155):
 /// a line whose trimmed content starts with ❯ (U+276F) followed by blanks,
 /// digits and a period — a permission or plan-approval menu ("❯ 1. Yes",
@@ -1811,7 +1825,7 @@ fn build_snapshot() -> io::Result<Snapshot> {
                     }
                 }
                 if state.is_empty() {
-                    let mut captured =
+                    let captured =
                         tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
                             .unwrap_or_default();
                     let mut busy_tok = busy_sig(&captured);
@@ -1822,55 +1836,40 @@ fn build_snapshot() -> io::Result<Snapshot> {
                     }
                     if !busy_tok.is_empty() {
                         // A spinner that is not moving is a remnant of a turn
-                        // that already finished: re-sample once, because a
-                        // running TUI rotates its braille frame between
-                        // samples and a frozen one does not.
-                        //
-                        // The re-sample is skipped when the previous refresh
-                        // left a spinner token at least a second (and at most
-                        // 30s) old in the persistent per-pane cache (the same
-                        // file the bash half reads and writes): the busy TOKEN
-                        // — the matched frame, not the whole capture, so
-                        // unrelated output changing does not read as rotation
-                        // — differing from the current one proves the spinner
-                        // rotated between the two samples, the same proof the
-                        // sleep re-sample gives, so a pane already known to
-                        // rotate never blocks a refresh on the sleep again.
-                        // No sample, a stale one, or an identical one: sleep
-                        // once as before.
+                        // that already finished. The persistent per-pane
+                        // sample — timestamp, busy token, and a fingerprint
+                        // of the captured screen (the same file the bash half
+                        // reads and writes) — decides without a re-sample
+                        // sleep: the token rotating between refreshes, or the
+                        // screen fingerprint changing, proves the pane is
+                        // still working; an identical sample is a frozen
+                        // remnant and falls through to done. A missing, stale
+                        // or malformed sample (including the legacy two-line
+                        // form) reads running provisionally: the fresh
+                        // three-line sample lets the next refresh, at most
+                        // two seconds away, decide — a frozen remnant clears
+                        // there.
                         let cap_cf = cache_home().join("tmux-fzf").join("cap").join(pid);
-                        let mut rotating = false;
+                        // The bash half hashes the capture as its shell holds
+                        // it — command substitution strips the trailing
+                        // newlines — so the fingerprint hashes the same shape.
+                        let cap_fp = cap_fingerprint(captured.trim_end_matches('\n'));
+                        let mut frozen = false;
                         if let Ok(text) = std::fs::read_to_string(&cap_cf) {
                             let lines: Vec<&str> = text.lines().collect();
-                            if lines.len() == 2 {
+                            if lines.len() == 3 {
                                 if let Ok(ts) = lines[0].trim().parse::<u64>() {
-                                    let age = tas_now.saturating_sub(ts);
-                                    if (1..=30).contains(&age) && lines[1] != busy_tok {
-                                        rotating = true;
+                                    if tas_now.saturating_sub(ts) <= 30 {
+                                        frozen = lines[1] == busy_tok
+                                            && lines[2].trim() == cap_fp.to_string();
                                     }
                                 }
                             }
                         }
-                        if rotating {
+                        if !frozen {
+                            // rotating, the screen still changing, or no
+                            // usable sample to judge by: running
                             state = "running".into();
-                        } else {
-                            let first = captured.clone();
-                            std::thread::sleep(std::time::Duration::from_millis(350));
-                            captured =
-                                tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
-                                    .unwrap_or_default();
-                            let mut second = busy_sig(&captured);
-                            if second.is_empty() {
-                                second = busy_struct(&captured);
-                            }
-                            if captured == first {
-                                state = "done".into();
-                            } else if !second.is_empty() {
-                                state = "running".into();
-                                busy_tok = second;
-                            } else {
-                                state = "done".into();
-                            }
                         }
                         if state == "running" {
                             // A rotating spinner only means progress while
@@ -1895,12 +1894,15 @@ fn build_snapshot() -> io::Result<Snapshot> {
                                 }
                             }
                         }
-                        // this refresh's spinner token feeds the next one's
-                        // rotation check
+                        // this refresh's token and screen fingerprint feed
+                        // the next refresh's check
                         if let Some(parent) = cap_cf.parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }
-                        let _ = std::fs::write(&cap_cf, format!("{}\n{}\n", tas_now, busy_tok));
+                        let cap_tmp = cap_cf.with_extension("tmp");
+                        if std::fs::write(&cap_tmp, format!("{}\n{}\n{}\n", tas_now, busy_tok, cap_fp)).is_ok() {
+                            let _ = std::fs::rename(&cap_tmp, &cap_cf);
+                        }
                     } else if ASK_MARKS.iter().any(|m| captured.contains(m))
                         || ask_struct(&captured)
                     {
@@ -4818,6 +4820,16 @@ mod tests {
         // read as a spinner turning
         assert_ne!(busy_sig("╭── ⣠ 12s │ proj"), busy_sig("╭── ⣄ 12s │ proj"));
         assert_eq!(busy_sig("╭── ⣠ 12s │ proj"), busy_sig("╭── ⣠ 13s │ other"));
+    }
+
+    #[test]
+    fn cap_fingerprint_is_fnv1a32() {
+        // the FNV-1a/32 reference vectors; the bash half's cap_fingerprint
+        // (od byte values, 32-bit FNV multiply-wrap) computes the same values
+        // over the same bytes, so both halves compare like for like
+        assert_eq!(cap_fingerprint(""), 2166136261);
+        assert_eq!(cap_fingerprint("a"), 3826002220);
+        assert_eq!(cap_fingerprint("foobar"), 3214735720);
     }
 
     #[test]

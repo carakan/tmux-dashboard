@@ -8,6 +8,11 @@
 stub_tmux   # %3 running (spinner capture), %5 ready (empty capture, old output)
 export HOME="$SANDBOX"   # no real sidecar leaks in
 
+# the frozen-spinner fixture (%4) must read done from the first segment: seed
+# its cap sample so the rotation check judges it instead of reading running
+# provisionally (a frozen remnant clears on the next refresh, not this one)
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
+
 out=$("$REPO_ROOT/scripts/.status")
 assert_contains "running count shown" "$(printf '\033[1;33m⣽ 1\033[0m')" "$out"
 assert_contains "ready count shown with the ready icon" "$(printf '\033[32m󰺃 1\033[0m')" "$out"

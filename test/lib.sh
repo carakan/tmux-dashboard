@@ -312,6 +312,35 @@ seed_picker_cache() { # seed_picker_cache [VAR=val ...] — populate the
     rm -rf "$pc"
 }
 
+fnv32() { # fnv32 <text> — FNV-1a/32 over the text's bytes, printed in
+          # decimal: the same fingerprint the renderers compute for the cap
+          # sample's screen-fingerprint field (od byte values, 32-bit FNV
+          # multiply-wrap — the same shape scripts/.pane-render's
+          # cap_fingerprint walks).
+    local h=2166136261 b
+    for b in $(printf '%s' "$1" | od -An -v -tu1); do
+        h=$(( (h ^ b) * 16777619 % 4294967296 ))
+    done
+    printf '%s' "$h"
+}
+
+cap_seed() { # cap_seed <pid> <token> <age-secs> <capture-text> — plant a
+             # trusted three-line cap sample (timestamp, busy token, screen
+             # fingerprint) so the next refresh judges the pane's spinner
+             # instead of reading running provisionally. The capture text is
+             # the pane's capture as the shell holds it — trailing newlines
+             # stripped — exactly what the renderer hashes.
+    mkdir -p "$XDG_CACHE_HOME/tmux-fzf/cap"
+    printf '%s\n%s\n%s\n' "$(( $(date +%s) - ${3:-5} ))" "$2" "$(fnv32 "$4")" \
+        > "$XDG_CACHE_HOME/tmux-fzf/cap/$1"
+}
+
+age_cap_sample() { # age_cap_sample <file> <secs> — backdate a cap sample's
+                   # timestamp into the trusted window, keeping token and
+                   # fingerprint: the next refresh judges the stored screen
+    { echo "$(( $(date +%s) - $2 ))"; sed -n '2,$p' "$1"; } > "$1.tmp" && mv "$1.tmp" "$1"
+}
+
 finish() { # finish <case-name> — report and clean the sandbox
     local name="$1"
     if [ "$TESTS_FAIL" -eq 0 ]; then

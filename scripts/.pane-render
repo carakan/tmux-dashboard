@@ -313,6 +313,21 @@ busy_struct() {
     return 1
 }
 
+# cap_fingerprint <capture> — FNV-1a/32 over the capture's bytes, printed in
+# decimal. The compact screen fingerprint the cap sample stores beside the
+# busy token: the same token plus the same fingerprint across refreshes is a
+# frozen remnant; a differing fingerprint means the screen is still changing
+# even when the spinner frame itself did not move. The rust half hashes the
+# same bytes — its capture trimmed of the trailing newlines command
+# substitution strips here — so both halves compare like for like.
+cap_fingerprint() {
+    local h=2166136261 b
+    for b in $(printf '%s' "$1" | od -An -v -tu1); do
+        h=$(( (h ^ b) * 16777619 % 4294967296 ))
+    done
+    printf '%s' "$h"
+}
+
 # ask_struct <capture> — 0 when any line is a structural ask: trimmed
 # content starting with ❯ followed by blanks, digits and a period — a
 # permission or plan-approval menu ("❯ 1. Yes", "❯2. No") — or containing
@@ -1043,7 +1058,8 @@ snapshot_rust() {
 
 compute_snapshot() {
     local tas_dir tas_now agent_re agent_roots gpath gnow gbr gdirty gcache gout gt fresh
-    local cap_cf cap_prev capl ci git_cachedir git_all git_stale entry capline gtline busy_tok
+    local cap_cf cap_prev cap_fp cap_prev_fp cap_trusted cap_age capl ci \
+        git_cachedir git_all git_stale entry capline gtline busy_tok
     local snooze_real
     local -a capl gt
     if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ] && snapshot_rust; then
@@ -1558,57 +1574,61 @@ compute_snapshot() {
                     if [[ -n "$busy_tok" ]]; then
                         [[ "$pid" = "$why_pane" ]] && { _why_win=capture; _why_cap_busy="$busy_tok"; }
                         # A spinner that is not moving is a remnant of a turn
-                        # that already finished: re-sample once, because a
-                        # running TUI rotates its braille frame between
-                        # samples and a frozen one does not. A finished turn
-                        # must read as the finished icon, not the spinner.
+                        # that already finished. A finished turn must read as
+                        # the finished icon, not the spinner.
                         #
-                        # The re-sample is skipped when the previous refresh
-                        # left a spinner token at least a second (and at most
-                        # 30s) old in the persistent per-pane cache: the busy
-                        # TOKEN — the matched frame, not the whole capture, so
-                        # unrelated output changing does not read as rotation —
-                        # differing from the current one proves the spinner
-                        # rotated between the two samples, the same proof the
-                        # sleep re-sample gives, so a pane already known to
-                        # rotate never blocks a refresh on the sleep again.
-                        # No sample, a stale one, or an identical one: sleep
-                        # once as before.
+                        # The persistent per-pane sample — timestamp, busy
+                        # token and a fingerprint of the captured screen —
+                        # decides without a re-sample sleep: the token
+                        # rotating between refreshes, or the screen
+                        # fingerprint changing, proves the pane is still
+                        # working; an identical sample is a frozen remnant
+                        # and falls through to done. A missing, stale or
+                        # malformed sample (including the legacy two-line
+                        # form) reads running provisionally: the fresh
+                        # three-line sample lets the next refresh, at most
+                        # two seconds away, decide — a frozen remnant clears
+                        # there.
                         cap_cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap/$pid"
-                        cap_prev=""
+                        cap_fp=$(cap_fingerprint "$captured")
+                        cap_prev=""; cap_prev_fp=""; cap_trusted=0; cap_age=0
                         if [[ -f "$cap_cf" ]]; then
                             capl=()
                             while IFS= read -r capline; do capl+=("$capline"); done < "$cap_cf"
-                            if [ "${#capl[@]}" -eq 2 ] && [[ "${capl[0]}" =~ ^[0-9]+$ ]] \
-                                && (( tas_now - capl[0] >= 1 && tas_now - capl[0] <= 30 )); then
-                                cap_prev="${capl[1]}"
+                            if [ "${#capl[@]}" -eq 3 ] && [[ "${capl[0]}" =~ ^[0-9]+$ ]]; then
+                                cap_age=$(( tas_now - capl[0] ))
+                                (( cap_age < 0 )) && cap_age=0
+                                if (( cap_age <= 30 )); then
+                                    cap_prev="${capl[1]}"
+                                    cap_prev_fp="${capl[2]}"
+                                    cap_trusted=1
+                                fi
                             fi
                         fi
-                        if [[ -n "$cap_prev" && "$busy_tok" != "$cap_prev" ]]; then
-                            state=running
-                            # why mode: the re-sample was skipped — the cached
-                            # sample proves the rotation
-                            [[ "$pid" = "$why_pane" ]] \
-                                && _why_cap_resample="skipped: cap sample $(( tas_now - capl[0] ))s old"
-                        else
-                            first=$captured
-                            sleep 0.35
-                            captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
-                            if [[ "$captured" == "$first" ]]; then
-                                state=done
-                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=frozen
-                            elif [[ "$captured" =~ $busy_re ]]; then
+                        if [ "$cap_trusted" -eq 1 ]; then
+                            # a usable sample judges the pane: a differing
+                            # token or a differing fingerprint proves the
+                            # pane is still working; an identical sample is
+                            # the frozen remnant
+                            if [[ "$busy_tok" != "$cap_prev" ]]; then
                                 state=running
-                                busy_tok="${BASH_REMATCH[0]}"
-                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=rotating
-                            elif busy_struct "$captured"; then
+                                [[ "$pid" = "$why_pane" ]] \
+                                    && _why_cap_resample="rotated: sample ${cap_age}s old"
+                            elif [[ "$cap_fp" != "$cap_prev_fp" ]]; then
                                 state=running
-                                busy_tok="$_busy_struct"
-                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=rotating
+                                [[ "$pid" = "$why_pane" ]] \
+                                    && _why_cap_resample="screen-changed: sample ${cap_age}s old"
                             else
-                                state=done
-                                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=busy-gone
+                                [[ "$pid" = "$why_pane" ]] \
+                                    && _why_cap_resample="frozen: sample ${cap_age}s old"
                             fi
+                        else
+                            # no usable sample: running provisionally, and
+                            # the fresh sample below lets the next refresh
+                            # decide
+                            state=running
+                            [[ "$pid" = "$why_pane" ]] \
+                                && _why_cap_resample="provisional: no usable sample"
                         fi
                         if [[ "$state" == running ]]; then
                             # A rotating spinner only means progress while the
@@ -1626,9 +1646,11 @@ compute_snapshot() {
                                 state=stuck
                             fi
                         fi
-                        # this refresh's spinner token feeds the next one's
-                        # rotation check
-                        printf '%s\n%s\n' "$tas_now" "$busy_tok" > "$cap_cf.tmp" 2>/dev/null \
+                        # this refresh's token and screen fingerprint feed
+                        # the next refresh's check
+                        mkdir -p "${cap_cf%/*}" 2>/dev/null
+                        printf '%s\n%s\n%s\n' "$tas_now" "$busy_tok" "$cap_fp" \
+                            > "$cap_cf.tmp" 2>/dev/null \
                             && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
                     elif [[ "$captured" =~ $ask_re ]] || ask_struct "$captured"; then
                         state=ask

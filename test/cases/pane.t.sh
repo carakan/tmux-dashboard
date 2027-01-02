@@ -12,6 +12,11 @@ mkdir -p "$XDG_CACHE_HOME/tmux-fzf-mru"
 printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"   # %2 newest, %0 oldest, %3-%5 never used
 stub_fzf_pick "$SANDBOX/fzf-dump" 5   # picks line 5: dev:2.3, pane %3
 
+# the frozen-spinner fixture (%4) must read done in the seeded tree: seed its
+# cap sample so the rotation check judges it instead of reading running
+# provisionally (a frozen remnant clears on the next refresh, not this one)
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
+
 cd "$REPO_ROOT"
 # PERF-1: the picker no longer renders on open — it seeds fzf from the
 # persistent cache a previous open's background refresh left behind, and the

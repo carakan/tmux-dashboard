@@ -125,22 +125,26 @@ assert_contains "the header carries the adapter's state" "state: ask" "$out"
 assert_contains "the winner is the transcript" "winner: transcript" "$out"
 assert_contains "the adapter's published sidecar rides the sidecar line" "sidecar: path=" "$out"
 
-# --- 4. the capture heuristic: a rotating spinner runs, a frozen one is done
+# --- 4. the capture heuristic: a proven rotation runs, a proven freeze is done
 clean
 ps_omp    # %4 stays an omp pane with no transcript: the adapter stays silent
+# a fresh sample carrying a differing token proves the spinner rotated
+cap_seed %3 ⣽ 5 'stale-frame-fixture'
 out=$("$PR" why %3 2>/dev/null)
 assert_contains "the rotating capture is consulted" "capture: consulted=yes" "$out"
 assert_contains "the capture line carries the busy token" "busy=⣾" "$out"
-assert_contains "the re-sample saw rotation" "resample=rotating" "$out"
+assert_contains "the sample proves rotation" "resample=rotated" "$out"
 assert_contains "the winner is the capture layer" "winner: capture" "$out"
 assert_contains "the pane reads running" "state: running" "$out"
 assert_contains "the CPU check ran and judged alive" "stuck: pid=5014 threshold=600s verdict=alive" "$out"
 
-# the frozen frame: a remnant of a finished turn reads done
+# the frozen frame: an identical sample (same token, same screen fingerprint)
+# proves the remnant of a finished turn, which reads done
 rm -rf "$HOME/.omp"
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
 out=$("$PR" why %4 2>/dev/null)
 assert_contains "the frozen capture is consulted" "capture: consulted=yes" "$out"
-assert_contains "the frozen frame re-samples frozen" "resample=frozen" "$out"
+assert_contains "the sample proves the frozen frame" "resample=frozen" "$out"
 assert_contains "the frozen spinner reads done" "state: done" "$out"
 assert_contains "the frozen winner is the capture layer" "winner: capture" "$out"
 assert_contains "an omp pane without a transcript reports it absent" "transcript: absent" "$out"

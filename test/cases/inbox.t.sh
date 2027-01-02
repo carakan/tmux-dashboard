@@ -30,6 +30,10 @@ mkdir -p "$TAS" "$TMUX_FZF_PANE_CACHE"
 # %4's frozen spinner defaults to a fresh done (last output "now"); push it
 # out of the fixture so %3 is the only done candidate in these scenarios.
 export STUB_LAST_OUT_4=0
+# the frozen fixture must not read running on the first tick: seed its cap
+# sample so the rotation check judges it (done, aged out to ready) from the
+# start instead of reading running provisionally
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
 
 portable_ago() { # portable_ago <seconds> — date n seconds ago
     if date -v-1S +%Y >/dev/null 2>&1; then

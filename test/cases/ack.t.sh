@@ -51,6 +51,12 @@ ack_write() { # <pane> <epoch>
 }
 ack_clean() { rm -rf "$ACKDIR" "$TAS/panes" "$TMUX_FZF_PANE_CACHE"; mkdir -p "$TMUX_FZF_PANE_CACHE" "$TAS/panes"; }
 
+# the frozen-spinner fixture (%4) reads done from the first segment on: seed
+# its cap sample so the rotation check judges it instead of reading running
+# provisionally (ack_clean keeps the cap directory, so this survives every
+# section's clean slate)
+cap_seed %4 ⣾ 5 $'⣾ thinking\nesc to interrupt'
+
 # --- 1. a sidecar ask acknowledged reads ready, in both halves ---------------
 mkdir -p "$TAS/panes"
 printf "ask${US}do you want to proceed?\n" > "$TAS/panes/dev_%3.status"
