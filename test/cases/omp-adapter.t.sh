@@ -375,4 +375,138 @@ assert_eq "the fallback publishes the older pair (bash half)" \
     "done${sep}fallback derived" "$(sidecar4)"
 unset TMUX_FZF_TRANSCRIPT_TAIL_BYTES
 
+# --- L2: a pending ask older than the window survives -----------------------
+# A memo miss must not lose an unanswered question that sits before the tail
+# window: the bounded marker scan finds the ask toolCall before the window,
+# re-parses the region it sits in, and the ask publishes — on both halves. An
+# answered question does not resurrect, and a marker deeper than the scan cap
+# stays invisible (the cap bounds the scan).
+ask_line() { # ask_line <id> <intent> — one pending ask toolCall
+    printf '{"type":"message","id":"%s","timestamp":"2026-12-28T10:00:00.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"call_q_%s","name":"ask","arguments":{"i":"%s"},"intent":"%s"}]}}\n' \
+        "$1" "$1" "$2" "$2"
+}
+ask_result_line() { # ask_result_line <id> <call-id> — the tool result answering that call
+    printf '{"type":"message","id":"r_%s","timestamp":"2026-12-28T10:00:00.000Z","message":{"role":"toolResult","toolCallId":"%s","toolName":"ask","content":[{"type":"text","text":"yes"}]}}\n' \
+        "$1" "$2"
+}
+tooluse_line() { # tooluse_line <id> <intent> — one open assistant tool call
+    printf '{"type":"message","id":"%s","timestamp":"2026-12-28T10:00:00.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"call_b_%s","name":"bash","arguments":{},"intent":"%s"}]}}\n' \
+        "$1" "$1" "$2"
+}
+todo_line() { # todo_line <id> <task> — one in_progress todo result
+    printf '{"type":"message","id":"%s","timestamp":"2026-12-28T10:00:00.000Z","message":{"role":"toolResult","toolCallId":"call_t_%s","toolName":"todo","details":{"op":"init","phases":[{"name":"Verify","tasks":[{"content":"%s","status":"in_progress"},{"content":"Write tests","status":"pending"}]}]},"content":[{"type":"text","text":"ok"}]}}\n' \
+        "$1" "$1" "$2"
+}
+filler_bytes() { # filler_bytes <bytes> — signal-free filler to a byte size
+    awk -v target="$1" 'BEGIN {
+        n = 0; bytes = 0
+        while (bytes < target) {
+            line = sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"t1\",\"seq\":%d,\"pad\":\"%s\"}\n", \
+                n++, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+            printf "%s", line
+            bytes += length(line)
+        }
+    }'
+}
+export TMUX_FZF_TRANSCRIPT_TAIL_BYTES=2048
+OMPmemo="$XDG_CACHE_HOME/tmux-fzf/omp/%4"
+# (a) the pending ask older than the window: the window carries a newer
+# assistant message, the old tail parse read done and lost the question —
+# the marker scan restores the ask on both halves
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+{ ask_line q1 "Should I push?"; filler_lines 400; signal_line z1 "All tests pass."; } > "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the pending ask older than the window reads ask (bash half)" "omp $ASK" "$line"
+assert_eq "the marker scan restores the older ask (bash half)" \
+    "ask${sep}Should I push?" "$(sidecar4)"
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+out="$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the pending ask older than the window reads ask (rust half)" "omp $ASK" "$line"
+assert_eq "the marker scan restores the older ask (rust half)" \
+    "ask${sep}Should I push?" "$(sidecar4)"
+# (c) an answered ask older than the window does not resurrect: the window's
+# done verdict stands on both halves
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+{ ask_line q2 "Which branch?"; ask_result_line q2 call_q_q2; filler_lines 400; signal_line z2 "All tests pass."; } > "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "an answered older ask does not resurrect (bash half)" "omp $DONE" "$line"
+assert_eq "the answered ask keeps the window verdict (bash half)" \
+    "done${sep}All tests pass." "$(sidecar4)"
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+out="$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "an answered older ask does not resurrect (rust half)" "omp $DONE" "$line"
+assert_eq "the answered ask keeps the window verdict (rust half)" \
+    "done${sep}All tests pass." "$(sidecar4)"
+# (b) the todo progress older than the window: the window carries a newer
+# open tool call, the old tail parse lost the progress bar — the marker scan
+# restores working with the older task's bar on both halves
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+{ todo_line t1 "Wire the adapter"; filler_lines 400; tooluse_line w1 "pushing"; } > "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the older todo progress reads working (bash half)" "omp $RUN" "$line"
+assert_eq "the marker scan restores the todo progress (bash half)" \
+    "working${sep}▱▱▱▱ 0/2 Wire the adapter" "$(sidecar4)"
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+out="$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the older todo progress reads working (rust half)" "omp $RUN" "$line"
+assert_eq "the marker scan restores the todo progress (rust half)" \
+    "working${sep}▱▱▱▱ 0/2 Wire the adapter" "$(sidecar4)"
+# (e) the scan is bounded: a marker deeper than the 16 MiB cap stays
+# invisible — the window verdict stands, even though the full parse would
+# have found the ask. The fixture must exceed cap + window for that.
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+{ ask_line q3 "Deep question"; filler_bytes 17000000; signal_line z3 "window signal"; } > "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "a marker deeper than the cap stays invisible (bash half)" "omp $DONE" "$line"
+assert_eq "the bounded scan keeps the window verdict (bash half)" \
+    "done${sep}window signal" "$(sidecar4)"
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+out="$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "a marker deeper than the cap stays invisible (rust half)" "omp $DONE" "$line"
+assert_eq "the bounded scan keeps the window verdict (rust half)" \
+    "done${sep}window signal" "$(sidecar4)"
+# (d) the bash memo resumes an append at the stored offset (v4 parity): the
+# pending ask seeded from the memo survives an append that answers nothing,
+# and the real answer then resolves it — a window re-parse would have lost
+# the ask at the first append and read done
+rm -f "$OMPmemo" "$TAS/panes/ops_%4.status"
+{ ask_line q4 "Pending?"; filler_lines 400; signal_line z4 "unrelated."; } > "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+assert_eq "the cold parse publishes the older pending ask (bash half)" \
+    "ask${sep}Pending?" "$(sidecar4)"
+mkey="$(head -1 "$OMPmemo")"
+assert_eq "the bash memo carries the v4 key shape" "v4" "${mkey%% *}"
+assert_eq "the v4 memo offset is the absolute file size" "$(wc -c < "$T")" "${mkey##* }"
+# the halves share one memo format: the rust half serves the bash-written
+# v4 memo without reparsing
+out="$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the rust half reads the bash-written v4 memo" "omp $ASK" "$line"
+assert_eq "the rust half serves the bash memo's pair" \
+    "ask${sep}Pending?" "$(sidecar4)"
+# an append that answers a different call: the seeded pending ask survives —
+# a window re-parse would lose it and read done
+sleep 1; ask_result_line o1 call_other >> "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+assert_eq "the memoed ask survives an unrelated append" \
+    "ask${sep}Pending?" "$(sidecar4)"
+# the real answer: the append is fed and the ask resolves to done
+sleep 1; ask_result_line q4 call_q_q4 >> "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the answered memoed ask resolves to done" "omp $DONE" "$line"
+assert_eq "the append answers the seeded ask" \
+    "done${sep}unrelated." "$(sidecar4)"
+mkey="$(head -1 "$OMPmemo")"
+assert_eq "the resumed memo keeps the absolute offset" "$(wc -c < "$T")" "${mkey##* }"
+unset TMUX_FZF_TRANSCRIPT_TAIL_BYTES
+
 finish "omp-adapter.t.sh"

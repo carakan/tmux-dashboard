@@ -92,6 +92,17 @@ test/run.sh rust                              # bash<->rust parity case
   pane` reports `cases: 2 passed, 0 failed` (the new case prefix-matches
   "pane"; pane.t.sh itself still passes). The full suite was not re-run (the
   other 32 cases were already 0-failed).
+- **Update (L2 fixed, 2027-01-02):** the transcript-adapter L2 fix
+  (PERF-REGRESSION-REVIEW.md row L2: bounded ask/todo marker scan on cold
+  parses + the bash memo upgraded to the rust v4 shape) grows
+  `omp-adapter.t.sh` from 47 to 72 checks (all ok in both the rust path and
+  the `TMUX_FZF_NO_RUST=1` bash-fallback path) and the rust unit tests from
+  32 to 35 (`cargo test --manifest-path rust/tmfzf-board/Cargo.toml`: 35
+  passed, 0 failed). The full suite was re-run on both paths
+  (`bash test/run.sh` and `TMUX_FZF_NO_RUST=1 bash test/run.sh`, stdin
+  `/dev/null` — the preview watcher needs a non-tty stdin to exit): **46
+  cases passed, 0 failed** on each. The affected cases individually: rust 13,
+  pane 111, perf 52, ack 47, why 83 — all ok on both paths.
 - Check counts come from each case's `finish` summary. Note: a few checks are
   grouped — e.g. `no-eval.t.sh` counts 10 per-file "sources .envs" assertions
   but prints one `ok` line for them ("grouped as one"), so printed `ok` lines

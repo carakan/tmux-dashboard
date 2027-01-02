@@ -166,11 +166,16 @@ What landed:
   identical (`v4 <mtime> 110315764 110315764`, absolute offset = file size).
 - README documents `TMUX_FZF_TRANSCRIPT_TAIL_BYTES` (3145728).
 
-Known limits: a signal older than the window (e.g. a todo progress or
-pending ask from a very long session) is invisible until a newer event
-arrives; the `!saw_asst` fallback covers files whose signal lies entirely
-outside the window. `omp_replay` (tasks view, `agent-tasks.sh`) still
-full-reads — out of scope.
+Known limits: a signal older than the window is invisible until a newer
+event arrives — with one exception the L2 fix added: a cold parse whose
+window carries no pending ask scans the 16 MiB before it for an `"name":"ask"`
+or `"toolName":"todo"` marker and re-parses the region a marker sits in, so
+an unanswered ask or the newest todo progress within that scan is restored
+(a marker deeper than the cap stays invisible); the `!saw_asst` fallback
+covers files whose signal lies entirely outside the window. The bash memo
+is now the v4 shape (absolute offset + serialized state), so appends resume
+at the file end in both halves. `omp_replay` (tasks view, `agent-tasks.sh`)
+still full-reads — out of scope.
 
 Goal: a memo miss or rewritten transcript no longer reads/scans 50–200 MB.
 

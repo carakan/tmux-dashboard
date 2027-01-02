@@ -518,21 +518,57 @@ omp_transcript() { # omp_transcript <path>
     printf '%s\n' "$newest"
 }
 
-# omp_derive [drop-first-line] — one pass over the transcript read on stdin,
-# the last signal wins: the last assistant stopReason, the last ask call and
-# whether a tool result answered it, the in_progress task of the newest todo
-# result and the plan progress its phases count, the last tool call name and
-# intent, and the last assistant text. Prints "state<US>detail", or nothing
-# when the transcript holds no assistant message yet — an adapter that cannot
-# read a signal does not fire. The argument "1" drops the first line before
-# deriving: the partial first line of a tail window whose head lies before
-# the window.
-omp_derive() { # omp_derive [drop]
-    awk -v drop="${1:-0}" '
-        BEGIN { US = sprintf("%c", 31) }
-        NR == 1 && drop { next }
-        index($0, "\"type\":\"message\"") == 0 { next }
+# omp_derive [drop] [torn] [seed] — one pass over the transcript read on
+# stdin, the last signal wins: the last assistant stopReason, the last ask
+# call and whether a tool result answered it, the in_progress task of the
+# newest todo result and the plan progress its phases count, the last tool
+# call name and intent, and the last assistant text. Prints up to three
+# lines: the final pair ("state<US>detail"), the serialized derive state (13
+# unit-separated fields — the rust v4 memo's shape, so both halves write the
+# same memo), and the bytes consumed through the last complete line. The
+# state and consumed lines print only when the transcript holds an assistant
+# signal: a transcript without one publishes nothing, and the caller keeps
+# its fallback. "drop" (1) drops the first line before deriving: the partial
+# first line of a tail window whose head lies before the window. "torn" (1)
+# marks an input whose last line is incomplete: it stays unconsumed, as the
+# rust feed leaves a torn tail. "seed" resumes an append: the serialized
+# state loads before the new bytes, so an append never reparses what the
+# memo already holds.
+omp_derive() { # omp_derive [drop] [torn] [seed]
+    OMP_SEED="${3:-}" LC_ALL=C awk -v drop="${1:-0}" -v torn="${2:-0}" '
+        BEGIN {
+            US = sprintf("%c", 31)
+            CONVFMT = "%.0f"
+            last_stop = ""; last_text = ""
+            saw_asst = 0; user_after = 0
+            ask_id = ""; ask_i = ""; asked = 0; answered = 0
+            doing = ""; tdone = 0; ttotal = 0
+            last_name = ""; last_intent = ""
+            prev_len = -1; consumed = 0
+            seed = ENVIRON["OMP_SEED"]
+            if (seed != "") {
+                # resume an append: the memo state loads before the new bytes
+                ns = split(seed, SD, US)
+                if (ns == 13) {
+                    last_stop = SD[1]; last_text = SD[2]
+                    if (SD[3] == "1") saw_asst = 1
+                    if (SD[4] == "1") user_after = 1
+                    ask_id = SD[5]; ask_i = SD[6]
+                    if (SD[7] == "1") asked = 1
+                    if (SD[8] == "1") answered = 1
+                    doing = SD[9]; tdone = SD[10] + 0; ttotal = SD[11] + 0
+                    last_name = SD[12]; last_intent = SD[13]
+                }
+            }
+        }
         {
+            # the consumed bytes: every record but the last was
+            # newline-terminated, and the last one only when the input is
+            # not torn — a dropped line never counts
+            if (NR == 1 && drop) { prev_len = -1; next }
+            if (NR > 1 && prev_len >= 0) consumed += prev_len + 1
+            prev_len = length($0)
+            if (index($0, "\"type\":\"message\"") == 0) next
             if (index($0, "\"role\":\"assistant\"") > 0) {
                 # the value is camelCase ("toolUse"), so the run includes
                 # uppercase letters
@@ -597,6 +633,7 @@ omp_derive() { # omp_derive [drop]
             }
         }
         END {
+            if (!torn && prev_len >= 0) consumed += prev_len + 1
             if (!saw_asst) exit
             if (asked && !answered) {
                 st = "ask"; d = ask_i
@@ -625,11 +662,48 @@ omp_derive() { # omp_derive [drop]
             }
             if (length(d) > 200) d = substr(d, 1, 200)
             printf "%s%s%s\n", st, US, d
+            # the serialized state, the same field order the rust v4 memo
+            # stores, so both halves write the same memo line
+            printf "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n", \
+                last_stop, US, last_text, US, (saw_asst ? "1" : "0"), US, \
+                (user_after ? "1" : "0"), US, ask_id, US, ask_i, US, \
+                (asked ? "1" : "0"), US, (answered ? "1" : "0"), US, \
+                doing, US, tdone, US, ttotal, US, last_name, US, last_intent
+            printf "%d\n", consumed
         }
     '
 }
 
-# omp_derive_tail <jsonl> — the bounded cold parse (PERF-3): the last
+# omp_scan_marker <file> <start> <end> — the absolute offset of the first
+# line in [start, end) carrying an ask toolCall or a todo result marker, the
+# two signals the derive state machine loses when they sit before the tail
+# window; nothing when the region holds none. A region that starts mid-line
+# skips its partial first record, as the window parse drops its own partial
+# first line.
+omp_scan_marker() { # omp_scan_marker <file> <start> <end>
+    local f="$1" start="$2" end="$3" len prev skip
+    (( end > start )) || return 1
+    len=$(( end - start ))
+    skip=0
+    if (( start > 0 )); then
+        prev="$(tail -c "+$start" "$f" | head -c 1 | od -An -tu1 | tr -d ' \n')"
+        [[ "$prev" == "10" ]] || skip=1
+    fi
+    tail -c "+$(( start + 1 ))" "$f" | head -c "$len" | LC_ALL=C awk \
+        -v base="$start" -v skip="$skip" '
+        BEGIN { off = base }
+        {
+            if (NR == 1 && skip) { off += length($0) + 1; next }
+            if (index($0, "\"name\":\"ask\"") > 0 ||
+                index($0, "\"toolName\":\"todo\"") > 0) {
+                print off
+                exit
+            }
+            off += length($0) + 1
+        }'
+}
+
+# The bounded cold parse (PERF-3, L2 fix): the last
 # TMUX_FZF_TRANSCRIPT_TAIL_BYTES (default 3 MiB) of the transcript through
 # the same state machine, so a memo miss or a rewritten transcript no longer
 # awk-scans the whole 50-200 MB file. The window starts mid-line unless the
@@ -638,43 +712,108 @@ omp_derive() { # omp_derive [drop]
 # beginning means the signal is older than the window, and the full parse
 # takes over so an odd file still derives. A file that fits the window is
 # parsed whole.
+#
+# L2: a window verdict with no pending ask can mask an older one — one newer
+# assistant message inside the window while the question the agent still
+# waits on (or the newest todo progress) sits before it. Before finalizing,
+# a bounded scan (16 MiB) of the pre-window bytes looks for the two markers
+# the state machine loses there — "name":"ask" and "toolName":"todo". A
+# marker found re-parses the region it sits in (the marker line through the
+# file end) and that region's verdict stands; no marker keeps the window
+# result and reads nothing beyond the bounded scan. A marker deeper than the
+# scan stays invisible until a newer event arrives — the same bounded
+# tradeoff the window itself makes.
+#
+# Sets _omp_pair (the published pair), _omp_state (the serialized state) and
+# _omp_off/_omp_size (the memo offsets, absolute file offsets); returns 0
+# when a pair was derived, 1 when the transcript holds no signal.
 omp_derive_tail() { # omp_derive_tail <jsonl>
-    local f="$1" size tail_bytes base prev out
+    local f="$1" size tail_bytes base prev dropped torn out
+    local pair_line state_line consumed floor scan_from scan_cap=16777216
+    _omp_pair=""; _omp_state=""; _omp_off=0; _omp_size=0
     size="$(wc -c < "$f" 2>/dev/null)"
     size="${size//[!0-9]/}"
     [[ "$size" =~ ^[0-9]+$ ]] || size=0
     tail_bytes="${TMUX_FZF_TRANSCRIPT_TAIL_BYTES:-3145728}"
     [[ "$tail_bytes" =~ ^[1-9][0-9]*$ ]] || tail_bytes=3145728
-    if (( size > tail_bytes )); then
-        base=$(( size - tail_bytes ))
-        # the byte just before the window (tail -c is 1-based): a newline
-        # means the window starts at a line boundary, so its first line is
-        # complete; otherwise the first line is partial and goes
-        prev="$(tail -c "+$base" "$f" | head -c 1 | od -An -tu1 | tr -d ' \n')"
-        if [[ "$prev" == "10" ]]; then
-            out="$(tail -c "+$(( base + 1 ))" "$f" | omp_derive 0)"
-        else
-            out="$(tail -c "+$(( base + 1 ))" "$f" | omp_derive 1)"
-        fi
-        # no signal in the window and the window is not the file start: the
-        # signal may be older than the window — the full parse keeps odd
-        # files correct
-        [[ -n "$out" ]] || out="$(omp_derive < "$f")"
-    else
-        out="$(omp_derive < "$f")"
+    # the last byte tells whether the file ends mid-line: a torn tail stays
+    # unconsumed, as the rust feed leaves it
+    torn=0
+    if (( size > 0 )); then
+        prev="$(tail -c 1 "$f" 2>/dev/null | od -An -tu1 | tr -d ' \n')"
+        [[ "$prev" == "10" ]] || torn=1
     fi
+    if (( size <= tail_bytes )); then
+        # the file fits the window: parse it whole
+        out="$(omp_derive 0 "$torn" < "$f")"
+        [[ -n "$out" ]] || return 1
+        { IFS= read -r _omp_pair; IFS= read -r _omp_state; IFS= read -r _omp_off; } <<< "$out"
+        _omp_size="$size"
+        return 0
+    fi
+    base=$(( size - tail_bytes ))
+    # the byte just before the window (tail -c is 1-based): a newline
+    # means the window starts at a line boundary, so its first line is
+    # complete; otherwise the first line is partial and goes
+    prev="$(tail -c "+$base" "$f" | head -c 1 | od -An -tu1 | tr -d ' \n')"
+    if [[ "$prev" == "10" ]]; then
+        dropped=0
+        out="$(tail -c "+$(( base + 1 ))" "$f" | omp_derive 0 "$torn")"
+    else
+        # the dropped prefix: the partial first line through its newline
+        dropped="$(tail -c "+$(( base + 1 ))" "$f" | LC_ALL=C awk '
+            NR == 1 { n = length($0) }
+            END { print (NR > 1 ? n + 1 : n) }')"
+        out="$(tail -c "+$(( base + 1 ))" "$f" | omp_derive 1 "$torn")"
+    fi
+    if [[ -n "$out" ]]; then
+        { IFS= read -r pair_line; IFS= read -r _omp_state; IFS= read -r consumed; } <<< "$out"
+        _omp_pair="$pair_line"
+        _omp_off=$(( base + dropped + consumed ))
+        _omp_size="$size"
+        # L2: a verdict with no pending ask may mask an older one — scan the
+        # bounded pre-window region for an ask or todo marker before
+        # finalizing. A marker found re-parses its region and stands; no
+        # marker keeps the window result, and nothing beyond the scan is read
+        if [[ "${_omp_pair%%$sep*}" != "ask" ]]; then
+            scan_from=$(( base + dropped - scan_cap ))
+            (( scan_from < 0 )) && scan_from=0
+            floor="$(omp_scan_marker "$f" "$scan_from" "$(( base + dropped ))")"
+            if [[ "$floor" =~ ^[0-9]+$ ]]; then
+                out="$(tail -c "+$(( floor + 1 ))" "$f" | omp_derive 0 "$torn")"
+                if [[ -n "$out" ]]; then
+                    { IFS= read -r pair_line; IFS= read -r _omp_state; IFS= read -r consumed; } <<< "$out"
+                    _omp_pair="$pair_line"
+                    _omp_off=$(( floor + consumed ))
+                fi
+            fi
+        fi
+        return 0
+    fi
+    # no signal in the window and the window is not the file start: the
+    # signal may be older than the window — the full parse keeps odd
+    # files correct
+    out="$(omp_derive 0 "$torn" < "$f")"
     [[ -n "$out" ]] || return 1
-    printf '%s\n' "$out"
+    { IFS= read -r _omp_pair; IFS= read -r _omp_state; IFS= read -r consumed; } <<< "$out"
+    _omp_off="$consumed"
+    _omp_size="$size"
+    return 0
 }
 
 # omp_adapt <jsonl> <pane-id> — "state<US>detail" for the transcript, or
-# nothing when it holds no signal yet. A persistent per-pane cache keyed by
-# the transcript mtime keeps the parse off the 2 s refresh cadence: an agent
-# sitting at its prompt leaves an unmoved transcript, and a 50 MB transcript
-# must not be reparsed every second for it. The cache is a memo, never a
-# source — a moved transcript always reparses.
+# nothing when it holds no signal yet. A persistent per-pane cache keeps the
+# parse off the 2 s refresh cadence: an agent sitting at its prompt leaves an
+# unmoved transcript, and a 50 MB transcript must not be reparsed every
+# second for it. The cache is a memo, never a source — a moved transcript
+# always reparses. The memo is the rust v4 shape — a "v4 <mtime> <size>
+# <offset>" key over the serialized derive state — so an append resumes the
+# state machine at the stored offset and parses only the new bytes, instead
+# of cold-reparsing the window every time, and both halves write the same
+# memo.
 omp_adapt() { # omp_adapt <jsonl> <pane-id>
-    local f="$1" pid="$2" cf cm tm sz st d out
+    local f="$1" pid="$2" cf tm sz k m1 m2 m3 seed out st d
+    local pair_line state_line consumed prev torn
     cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/omp/$pid"
     file_mtime "$f" || return 1
     tm="$_file_mtime"
@@ -682,24 +821,60 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
     # second moves the size, and the cache must not serve the older parse
     sz="$(wc -c < "$f" 2>/dev/null)"
     sz="${sz//[!0-9]/}"
+    [[ "$sz" =~ ^[0-9]+$ ]] || sz=0
     if [[ -f "$cf" ]]; then
-        cm=""; st=""; d=""
-        { IFS= read -r cm; IFS= read -r st; IFS= read -r d; } < "$cf" 2>/dev/null
-        # the key carries the derive version: a memo written before the
-        # turn-close fix must not serve the stale state it cached
-        if [[ "$cm" == "v3 $tm $sz" && -n "$st" ]]; then
-            printf '%s\n' "$st$sep$d"
-            return 0
+        k=""; seed=""
+        { IFS= read -r k; IFS= read -r seed; } < "$cf" 2>/dev/null
+        # the key carries the derive version: a v3 memo (the pre-v4 shape,
+        # no offset) cold-reparses once and is replaced
+        if [[ "$k" == v4\ * ]]; then
+            m1="${k#v4 }"; m2="${m1#* }"; m1="${m1%% *}"; m3="${m2#* }"
+            if [[ "$m1" =~ ^[0-9]+$ && "$m2" =~ ^[0-9]+$ && "$m3" =~ ^[0-9]+$ ]]; then
+                if [[ "$m1" == "$tm" && "$m2" == "$sz" ]]; then
+                    # unmoved: the memo IS the parse — finalize the state
+                    out="$(printf '' | omp_derive 0 0 "$seed")"
+                    if [[ -n "$out" ]]; then
+                        IFS= read -r pair_line <<< "$out"
+                        st="${pair_line%%$sep*}"; d="${pair_line#*$sep}"
+                        printf '%s\n' "$st$sep$d"
+                        return 0
+                    fi
+                    # a memo state that no longer derives (a corrupt memo):
+                    # the cold parse below owns it
+                elif (( sz > m2 )); then
+                    # appended: resume the state machine at the stored
+                    # offset — the new bytes only, never the window again
+                    prev="$(tail -c 1 "$f" 2>/dev/null | od -An -tu1 | tr -d ' \n')"
+                    torn=0
+                    [[ "$prev" == "10" ]] || torn=1
+                    out="$(tail -c "+$(( m3 + 1 ))" "$f" | omp_derive 0 "$torn" "$seed")"
+                    if [[ -n "$out" ]]; then
+                        { IFS= read -r pair_line; IFS= read -r state_line; IFS= read -r consumed; } <<< "$out"
+                        st="${pair_line%%$sep*}"; d="${pair_line#*$sep}"
+                        # the memo moves to the stored offset plus the bytes
+                        # consumed; the size is the file's
+                        mkdir -p "${cf%/*}" 2>/dev/null
+                        printf '%s\n%s\n' "v4 $tm $sz $(( m3 + consumed ))" "$state_line" \
+                            > "$cf.tmp" 2>/dev/null && mv -f "$cf.tmp" "$cf" 2>/dev/null
+                        printf '%s\n' "$st$sep$d"
+                        return 0
+                    fi
+                    # no signal in the new bytes and none seeded: the cold
+                    # parse below owns it
+                fi
+                # shrunk, or moved at an unchanged size: a rewrite — the
+                # cold parse below owns it
+            fi
         fi
     fi
-    # PERF-3: the cold parse reads a bounded tail instead of the whole file
-    out="$(omp_derive_tail "$f")"
-    [[ -n "$out" ]] || return 1
-    st="${out%%$sep*}"; d="${out#*$sep}"
+    # PERF-3: the cold parse reads a bounded tail; L2: it also scans the
+    # bounded pre-window region for an older ask or todo before finalizing
+    omp_derive_tail "$f" || return 1
+    st="${_omp_pair%%$sep*}"; d="${_omp_pair#*$sep}"
     mkdir -p "${cf%/*}" 2>/dev/null
-    printf '%s\n%s\n%s\n' "v3 $tm $sz" "$st" "$d" > "$cf.tmp" 2>/dev/null \
+    printf '%s\n%s\n' "v4 $tm $_omp_size $_omp_off" "$_omp_state" > "$cf.tmp" 2>/dev/null \
         && mv -f "$cf.tmp" "$cf" 2>/dev/null
-    printf '%s\n' "$out"
+    printf '%s\n' "$st$sep$d"
 }
 
 # A finished turn keeps the done glyph (✓) for TMUX_FZF_DONE_SECS seconds

@@ -949,11 +949,17 @@ fn omp_derive(text: &str) -> Option<(DeriveState, (String, String))> {
 /// The default tail window for a cold transcript parse (PERF-3): 3 MiB.
 /// The adapter reads only the last signals — the last assistant stop, the
 /// last question, the newest todo result — and those live in the last
-/// turns, far below this. An older signal stays invisible until a newer
-/// event arrives, and the full-parse fallback inside `omp_derive_tail_at`
-/// covers a file whose signal lies entirely outside the window. Override
-/// with `TMUX_FZF_TRANSCRIPT_TAIL_BYTES`.
+/// turns, far below this. A signal older than the window is covered by the
+/// bounded marker scan inside `omp_derive_tail_at` (L2): a pending ask or
+/// the newest todo progress found before the window is restored, within the
+/// scan cap below. Override with `TMUX_FZF_TRANSCRIPT_TAIL_BYTES`.
 const TRANSCRIPT_TAIL_DEFAULT: u64 = 3 * 1024 * 1024;
+
+/// How far back from the tail window the cold parse scans for an ask or todo
+/// marker the window alone cannot see (L2): 16 MiB. The scan is bounded — a
+/// marker deeper than this stays invisible until a newer event arrives, the
+/// same tradeoff the tail window itself makes.
+const MARKER_SCAN_CAP: u64 = 16 * 1024 * 1024;
 
 /// The tail window in bytes: `TMUX_FZF_TRANSCRIPT_TAIL_BYTES` when it is a
 /// positive integer, the default otherwise.
@@ -988,6 +994,14 @@ fn transcript_tail_bytes() -> u64 {
 /// signal may be older than the window: stream the whole file through a
 /// BufReader instead — memory stays bounded, odd files stay correct — and
 /// report the full parse's offsets.
+///
+/// When the window DID derive a verdict with no pending ask (L2), the older
+/// ask or todo it masks may still sit before the window: a bounded scan
+/// (`scan_older_signal`, capped at `MARKER_SCAN_CAP`) looks for the markers
+/// the derive state machine loses there, and a marker found re-parses the
+/// region it sits in — the region's verdict then stands, at absolute offsets
+/// like the window's. No marker: the window result stands and nothing beyond
+/// the bounded scan is read.
 fn omp_derive_tail_at(
     path: &Path,
     tail_bytes: u64,
@@ -1021,6 +1035,20 @@ fn omp_derive_tail_at(
     if let Ok(text) = std::str::from_utf8(chunk) {
         let consumed = feed_complete_lines(&mut st, text);
         if let Some(pair) = st.finalize() {
+            // L2: a verdict with no pending ask can mask an older one — the
+            // window may carry a newer assistant message while the question
+            // the agent still waits on (or the newest todo progress) sits
+            // before it. Scan the bounded pre-window bytes for the markers
+            // the state machine loses there; a marker found re-parses the
+            // region it sits in and that verdict stands. No marker: the
+            // window result stands and nothing beyond the scan is read.
+            if pair.0 != "ask" && base > 0 {
+                if let Some((rst, rpair, roff)) =
+                    scan_older_signal(path, base + dropped as u64)
+                {
+                    return Some((rst, rpair, roff, base + buf.len() as u64));
+                }
+            }
             return Some((
                 st,
                 pair,
@@ -1060,6 +1088,99 @@ fn omp_derive_tail_at(
     st
         .finalize()
         .map(|pair| (st, pair, consumed, consumed + trailing))
+}
+
+/// The bounded marker scan + region re-parse (L2 fix): a cold parse whose
+/// window derived a verdict with no pending ask may be masking an older
+/// unanswered question — or the newest todo progress — that sits before the
+/// window. Scan up to `MARKER_SCAN_CAP` bytes before the window for the
+/// first line carrying `"name":"ask"` or `"toolName":"todo"`, the two
+/// markers the derive state machine loses when the signal is older than the
+/// window, and re-parse from that line to the file end with a fresh state:
+/// the region holds every ask and todo at or after the marker, so its state
+/// carries the older signal alike — and the region is a superset of the
+/// window, so its verdict is never less complete than the window's.
+///
+/// Returns the region's state, pair, and the absolute offset the region
+/// parse consumed through. None when the scan region holds no marker (the
+/// fast path: the caller keeps the window result and reads nothing beyond
+/// the bounded scan) or the region holds no signal.
+fn scan_older_signal(
+    path: &Path,
+    window_start: u64,
+) -> Option<(DeriveState, (String, String), u64)> {
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    // The scan region: up to MARKER_SCAN_CAP bytes before the window start.
+    let scan_start = window_start.saturating_sub(MARKER_SCAN_CAP);
+    // A newline right before the region means it starts at a line boundary;
+    // otherwise its first record is a partial line the scan skips, exactly
+    // as the window parse drops its own partial first line.
+    let aligned = scan_start == 0 || {
+        let mut b = [0u8; 1];
+        f.seek(SeekFrom::Start(scan_start - 1)).ok()?;
+        matches!(f.read(&mut b), Ok(1) if b[0] == b'\n')
+    };
+    f.seek(SeekFrom::Start(scan_start)).ok()?;
+    let mut reader = BufReader::new(&mut f);
+    let mut off = scan_start;
+    let mut first = true;
+    let mut floor: Option<u64> = None;
+    loop {
+        if off >= window_start {
+            break;
+        }
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        if !line.ends_with(b"\n") {
+            // the region ends at a line boundary, so this only happens when
+            // the file changed underneath: stop, keep the window result
+            break;
+        }
+        let is_first = first;
+        first = false;
+        if is_first && !aligned {
+            // the partial first record: skip it, its head is before the scan
+            off += line.len() as u64;
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(&line) {
+            if text.contains("\"name\":\"ask\"") || text.contains("\"toolName\":\"todo\"") {
+                floor = Some(off);
+                break;
+            }
+        }
+        off += line.len() as u64;
+    }
+    let floor = floor?;
+    // Re-parse from the marker line to the file end. The region's verdict
+    // stands: it carries the older ask or todo and the window's own signals
+    // alike. The offset is absolute, so the v4 memo resumes an append at
+    // the stored point exactly as the window parse's does.
+    f.seek(SeekFrom::Start(floor)).ok()?;
+    let mut reader = BufReader::new(&mut f);
+    let mut st = DeriveState::new();
+    let mut consumed = 0u64;
+    loop {
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        if line.ends_with(b"\n") {
+            consumed += line.len() as u64;
+            let l = line.strip_suffix(b"\n").unwrap_or(&line);
+            st.feed_line(std::str::from_utf8(l).ok()?);
+        }
+        // a torn tail stays unconsumed, as in feed_complete_lines
+    }
+    let pair = st.finalize()?;
+    Some((st, pair, floor + consumed))
 }
 
 /// The cold parse with the configured window: `omp_derive_tail_at` at
@@ -5241,6 +5362,129 @@ mod tests {
         // the last complete line, sized to the file
         assert_eq!(off, full_text.len() as u64);
         assert_eq!(sz, full_text.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_parse_restores_a_pending_ask_older_than_the_window() {
+        // L2: an unanswered ask before the window with a newer assistant
+        // message inside it — the window alone reads done, the old tail
+        // parse lost the question forever. The marker scan finds the ask
+        // and the region re-parse restores it, matching the full parse; an
+        // answered ask does not resurrect.
+        let dir = std::env::temp_dir().join(format!("tmfzf-l2-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.jsonl");
+        let ask = "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_q1\",\"name\":\"ask\",\"arguments\":{\"i\":\"Should I push?\"},\"intent\":\"Should I push?\"}]}}\n";
+        let answer = "{\"type\":\"message\",\"id\":\"r1\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_q1\",\"toolName\":\"ask\",\"content\":[{\"type\":\"text\",\"text\":\"yes\"}]}}\n";
+        let newer = "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All tests pass.\"}]}}\n";
+        let mut noise = String::new();
+        for i in 0..4000 {
+            noise.push_str(&format!(
+                "{{\"type\":\"event\",\"seq\":{i},\"pad\":\"{}\"}}\n",
+                "x".repeat(72)
+            ));
+        }
+        // pending: the ask before the window, a newer stop inside it
+        let full_text = format!("{ask}{noise}{newer}");
+        std::fs::write(&path, &full_text).unwrap();
+        let full = derive(&full_text).expect("full parse derives");
+        assert_eq!(full, ("ask".to_string(), "Should I push?".to_string()));
+        let (st, pair, off, sz) =
+            omp_derive_tail_at(&path, 64 * 1024).expect("tail parse derives");
+        assert_eq!(
+            pair,
+            ("ask".to_string(), "Should I push?".to_string()),
+            "the marker scan restores the pending ask older than the window"
+        );
+        assert_eq!(sz, full_text.len() as u64);
+        assert_eq!(off, sz, "the region parse consumes through the file end");
+        // the memo state carries the ask: an append resuming at the stored
+        // offset keeps it pending
+        let back = DeriveState::from_memo(&st.to_memo()).expect("memo parses");
+        assert!(back.asked && !back.answered);
+        assert_eq!(back.finalize(), Some(pair));
+        // answered: the same ask with a tool result behind it does not
+        // resurrect — the window's done verdict stands
+        let full_answered = format!("{ask}{answer}{noise}{newer}");
+        std::fs::write(&path, &full_answered).unwrap();
+        let full2 = derive(&full_answered).expect("full parse derives");
+        assert_eq!(full2, ("done".to_string(), "All tests pass.".to_string()));
+        let (_, pair2, _, _) =
+            omp_derive_tail_at(&path, 64 * 1024).expect("tail parse derives");
+        assert_eq!(pair2, full2, "an answered older ask does not resurrect");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_parse_preserves_todo_progress_older_than_the_window() {
+        // L2: an in_progress todo result before the window with a newer
+        // open tool call inside it — the full parse reads working with the
+        // older task's progress bar; the window alone loses the bar, the
+        // marker scan restores it.
+        let dir =
+            std::env::temp_dir().join(format!("tmfzf-l2-todo-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.jsonl");
+        let todo = "{\"type\":\"message\",\"id\":\"t1\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_t1\",\"toolName\":\"todo\",\"details\":{\"op\":\"init\",\"phases\":[{\"name\":\"Verify\",\"tasks\":[{\"content\":\"Wire the adapter\",\"status\":\"in_progress\"},{\"content\":\"Write tests\",\"status\":\"pending\"}]}]},\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n";
+        let tooluse = "{\"type\":\"message\",\"id\":\"w1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_b1\",\"name\":\"bash\",\"arguments\":{},\"intent\":\"pushing\"}]}}\n";
+        let mut noise = String::new();
+        for i in 0..4000 {
+            noise.push_str(&format!(
+                "{{\"type\":\"event\",\"seq\":{i},\"pad\":\"{}\"}}\n",
+                "x".repeat(72)
+            ));
+        }
+        let full_text = format!("{todo}{noise}{tooluse}");
+        std::fs::write(&path, &full_text).unwrap();
+        let full = derive(&full_text).expect("full parse derives");
+        assert_eq!(
+            full,
+            ("working".to_string(), "▱▱▱▱ 0/2 Wire the adapter".to_string())
+        );
+        let (_, pair, off, sz) =
+            omp_derive_tail_at(&path, 64 * 1024).expect("tail parse derives");
+        assert_eq!(
+            pair, full,
+            "the marker scan restores the todo progress older than the window"
+        );
+        assert_eq!(sz, full_text.len() as u64);
+        assert_eq!(off, sz);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_parse_marker_scan_is_bounded_by_the_cap() {
+        // L2: a marker deeper than MARKER_SCAN_CAP stays invisible — the
+        // scan stops at the cap and the window verdict stands, even though
+        // the full parse would have found the ask. The cap is what keeps a
+        // cold parse off a 50-200 MB read when no marker is near.
+        let dir =
+            std::env::temp_dir().join(format!("tmfzf-l2-cap-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.jsonl");
+        let ask = "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[{\"type\":\"toolCall\",\"id\":\"call_q1\",\"name\":\"ask\",\"arguments\":{\"i\":\"Should I push?\"},\"intent\":\"Should I push?\"}]}}\n";
+        let newer = "{\"type\":\"message\",\"id\":\"a2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All tests pass.\"}]}}\n";
+        // ~17 MB of noise pushes the ask past the 16 MiB cap
+        let mut noise = String::new();
+        for i in 0..170_000 {
+            noise.push_str(&format!(
+                "{{\"type\":\"event\",\"seq\":{i},\"pad\":\"{}\"}}\n",
+                "x".repeat(72)
+            ));
+        }
+        let full_text = format!("{ask}{noise}{newer}");
+        std::fs::write(&path, &full_text).unwrap();
+        let full = derive(&full_text).expect("full parse derives");
+        assert_eq!(full, ("ask".to_string(), "Should I push?".to_string()));
+        let (_, pair, _, sz) =
+            omp_derive_tail_at(&path, 64 * 1024).expect("tail parse derives");
+        assert_eq!(
+            pair,
+            ("done".to_string(), "All tests pass.".to_string()),
+            "a marker deeper than the cap stays invisible"
+        );
+        assert!(sz > MARKER_SCAN_CAP + 64 * 1024, "the fixture exceeds cap+window");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
