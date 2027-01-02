@@ -236,12 +236,13 @@ Sessions show aggregate counts (`⣽ 1  2 ✓ 2 󰺃 3 󱠢 1`, a space betwe
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | the spinner's frame rate — seconds between two frames (fractional values allowed, `0.05` = 20 fps); `0` freezes the spinner |
 | `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | the braille frames the spinner cycles through, space-separated; the same set feeds fzf's own loading indicator (fzf ≥ 0.76) |
 | `TMUX_FZF_PANE_STATE` | *(unset)* | comma-separated agent states the tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`); unset shows every state · `ctrl-x` in the switch picker cycles the filter live |
+| `TMUX_FZF_PANE_SEED_MAX_AGE` | `120` | seconds the next open trusts its persistent seed cache: an older stamp, or a cache written by another tmux server, seeds the quick minimal list instead — the full board rides the first refresh either way |
 
 ### Filtering by agent state
 
 `TMUX_FZF_PANE_STATE` limits the tree and the pickable rows to the agent states you list — `stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`, comma separated. Sessions and windows with no matching pane disappear, so "show me everything that needs me" is `TMUX_FZF_PANE_STATE=ask,wait`. The flat kill/swap lists and the status counts are never filtered — they are structural and global by nature. The tree header legend follows the filtered list: it names only the states actually on screen.
 
-Inside the switch picker, **`ctrl-x`** cycles the filter live through every state — all → stuck → ask → running → done → ready → wait → parked → dead → all — and the header shows the active stop next to the key (`ctrl-x: filter by agent state (ask)`), rebuilding the legend from the rows the filter leaves. The cycle is per run: it lives in the picker's cache directory, and once you have cycled, it wins over `TMUX_FZF_PANE_STATE` until the picker closes.
+Inside the switch picker, **`ctrl-x`** cycles the filter live through every state — all → stuck → ask → running → done → ready → wait → parked → dead → all — and the header shows the active stop next to the key (`ctrl-x: filter by agent state (ask)`), rebuilding the legend from the rows the filter leaves. The cycle lives in the picker's cache directory and wins over `TMUX_FZF_PANE_STATE`; it now survives across opens — the filter is persisted alongside the cached tree, so a filtered board seeds filtered, and an unfiltered render clears it.
 
 The current pane is never a pick target — you cannot re-pick yourself — but its window still shows it **read-only** next to the window name: a green `●` with the pane's command and state (`2 dotfiles ● omp ⣽`), so you always see where you are and whether your agent is busy or done. When the current pane is the only pane in its window, the window line carries it inline instead (`1 SD-blog ─ claude ⣽ · ~/d/p/tmux-fzf`). With `TMUX_FZF_SWITCH_CURRENT=1` the pane becomes a normal row and the annotation disappears.
 
@@ -831,6 +832,7 @@ are deliberately not used — reading those is slow (see the [FAQ](#faq)).
 | `TMUX_FZF_MENU_USAGE` | `1` | `1` puts the plan-quota line in the menu header when a provider reports limits; the header is omitted entirely when nobody is logged in. `0` skips the probe. |
 | `TMUX_FZF_QUOTA_TIMEOUT` | `15` | Seconds a quota probe may take; the menu header caps it at `6` so opening the menu never waits on a dead network. |
 | `TMUX_FZF_PANE_STATE` | *(unset)* | Comma-separated agent states the pane tree and pickable rows show (`stuck`, `ask`, `running`, `done`, `ready`, `wait`, `parked`, `dead`); unset shows every state. `ctrl-x` in the switch picker cycles the filter live — see [Filtering by agent state](#filtering-by-agent-state) |
+| `TMUX_FZF_PANE_SEED_MAX_AGE` | `120` | Seconds the next open trusts its persistent seed cache: an older stamp, or a cache written by another tmux server, seeds the quick minimal list instead — the full board rides the first refresh either way. |
 | `TMUX_FZF_WINDOW_FILTER` | *(none)* | A tmux format filter applied to the window list before it is shown (see [Filter](#filter)). |
 | `TMUX_FZF_SWITCH_CURRENT` | *(unset)* | Non-empty re-admits the current pane, window **and** session to their pickers (see [Filter](#filter)). |
 | `TMUX_FZF_SWITCH_CURRENT_PANE` | *(→ global)* | Per-entity override: `1` re-includes the current pane, `0` excludes it, unset falls back to `TMUX_FZF_SWITCH_CURRENT`. A `0` here overrides a global `1`. |
