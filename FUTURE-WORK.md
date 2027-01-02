@@ -1181,3 +1181,211 @@ every role; and the Tailcat pairing — one-time-code file send and receive,
 and `pair ssh-on` (README.md:147-159; docs/tailcat.md) — multi-machine file
 and task transport, a working instance of samleeney entry 11's remote-host
 story at the file level.
+
+## From jonmosco/tmux-canopy — candidate features (evaluated, undecided)
+
+A shallow clone of `https://github.com/jonmosco/tmux-canopy` (HEAD `85beeb3`,
+plus the `legacy` branch at `172ce40`) at `~/development/tmux-canopy`: bash
+over tmux 3.9's native `side-status` panel — "a customizable overlay for
+tmux 3.9's native side panel" that "needs no dedicated pane, fzf or
+background daemon" (README.md:3-11). Canopy 1.0 renders the session/window/
+pane tree, badges and bottom drawers as native tmux format rows inside
+`side-status-format` (tmux-canopy.tmux:29-33 gates on that option;
+lib/views.sh `view_rows`/`view_command` and lib/drawer.sh `drawer_view`/
+`drawer_command` build the rows), browsed from a dedicated `canopy` key
+table with the cursor in `@canopy_cursor` and Enter running
+`switch-client -t` (lib/views.sh). The legacy branch is the precedent this
+repo actually needs: a dock that was a real tmux pane running fzf inside it
+— `tmux split-window -d -h -b -f -l "$width" -t "$target_pane" -P -F
+'#{pane_id}' ''` tagged `@tmux_canopy_slot 1`, width 42 by default,
+clamped and resized on each open (`ensure_slot_for_window`,
+`sync_sidebar_slots`, scripts/lib.sh), focus toggled between dock and
+content with `select-pane` plus a remembered target option and zoom restore
+(scripts/toggle), closed by signalling the pane's process group then
+`kill-pane`, sweeping stray slots and keeping a window alive only while a
+content pane remains (`close_sidebar_pane`, `cleanup_sidebar_slots`,
+`sidebar_empty_window_condition`, scripts/lib.sh) — and the dock ran fzf
+itself (scripts/sidebar:102), with a popup fallback on narrow clients
+(`TMUX_CANOPY_POPUP`, the popup-threshold/width/height settings of the
+legacy tmux-canopy.tmux). prefix + T toggled it, prefix + Alt-t moved focus,
+and it "follows you across sessions and keeps your selection and folded
+branches" (legacy README). What it overlaps this repo already carries — do
+not rebuild: the agent states and glyphs (`scripts/.pane-render`), the live
+board loop and its timer refresh (`scripts/pane.sh:163-201`), the
+sidecar/transcript/capture state pipeline, the unread inbox and decisions
+(`scripts/inbox.sh`, `scripts/decisions.sh`), the agents contract and
+navigation (`scripts/agent-hub.sh`, `scripts/agent-nav.sh`), the task
+registry (`scripts/tasks.sh`), the preview popup (`scripts/.preview-full`),
+the status segment (`scripts/.status`), MRU ordering (`scripts/mru.sh`), the
+`TMUX_FZF_GLYPH_*`/`TMUX_FZF_COLOR_*` re-skin table, and the compact-client
+tier (`scripts/.envs:20-31`). One environment fact shapes entry 1: this
+machine runs tmux 3.8a, where `tmux show-options -gv side-status` reports
+`invalid option` — canopy 1.0's sidebar needs tmux ≥ 3.9, the pane form
+works everywhere. What follows is proposals, not decisions.
+
+1. **Switch the pickers between the popup and a native tmux sidebar** (the
+   requested option). Today every picker opens as an `fzf --tmux` popup:
+   the plugin prepends `--tmux center,62%` (`TMUX_FZF_POPUP_WIDTH`,
+   scripts/.envs:83-89) to `FZF_DEFAULT_OPTS`, the launch key runs `main.sh`
+   detached via `run-shell -b` (main.tmux:40), and the pane tree's fzf call
+   is scripts/pane.sh:220 (README "Popup Window": every picker is a popup,
+   default geometry `center,62%`). tmux-canopy demonstrates both sides of
+   the switch, honestly named: its 1.0 sidebar is **not** a pane — it is
+   tmux's native `side-status` vertical status line, drawn and laid out by
+   tmux itself, enabled with `set -g side-status left` plus
+   `side-status-width` (README quick start) and toggled by a user binding
+   `bind-key T if-shell -F '#{==:#{side-status},off}' 'set side-status
+   left' 'set side-status off'` (README "Upgrading from Canopy 0.x"); the
+   tree and drawers are format rows (lib/views.sh, lib/drawer.sh), and the
+   drawer section is resizable 3-10 rows, pinnable and toggleable per
+   session (`@canopy_drawer_open`, `@canopy_drawer_height`,
+   `@canopy_drawer_pinned`; lib/drawer.sh `drawer_command`). Its legacy
+   branch is the pane form sketched above — a real split pane hosting fzf,
+   per-window, with toggle, focus, resize-clamp and cleanup — and it kept
+   both modes side by side via `popup-threshold` (legacy
+   tmux-canopy.tmux settings list).
+   Where it lands: a new knob — `TMUX_FZF_UI=popup|sidebar` (default
+   `popup`) plus `TMUX_FZF_SIDEBAR_WIDTH` (columns, default 42, canopy's
+   legacy default) and `TMUX_FZF_SIDEBAR_POSITION=left|right` — consumed in
+   the `plugin_opts` block of scripts/.envs:83-93: in sidebar mode drop the
+   `--tmux center,62%` prepend (fzf would live in a pane's tty, and fzf
+   ignores `--tmux` outside tmux anyway — README "Popup Window"), keep `-m`
+   and the preview; the compact tier keeps the popup. A new
+   `scripts/.sidebar` owns the pane lifecycle on the canopy-legacy pattern:
+   find or create the per-window slot pane (`#{==:#{@tmux_fzf_slot},1}`,
+   `split-window -d -h [-b] -f -l $width -P -F '#{pane_id}'`), tag it, and
+   run `main.sh` inside it — every picker (menu, session/window/pane trees,
+   tasks, review) inherits for free, because they all read
+   `FZF_DEFAULT_OPTS` from scripts/.envs and none of them needs to know the
+   geometry. main.tmux:40's binding gains an `if-shell` guard so the launch
+   key toggles: open the sidebar when none exists, close it or hand focus
+   back to the content pane when one does (canopy's toggle/focus pattern,
+   scripts/toggle). Two forms, in order: transient — the slot pane dies with
+   the picker, closest to today's popup; cleanup is `kill-pane` when fzf
+   exits (the pane.sh trap already removes the cache dir, scripts/pane.sh
+   :23-25) plus a window-empty condition so a dock-only window dies like
+   canopy's. Persistent — the pane stays and the live board (the
+   `every(N):reload` loops, scripts/pane.sh:190,197) keeps refreshing as a
+   dock, Enter jumps and returns focus through a remembered target option
+   (canopy's dock model); a larger behavior change, a later extension.
+   Resize stays the user's `resize-pane`, optionally clamped on open like
+   `sync_sidebar_slots`.
+   Cost: medium — one new script (~150 lines), an .envs branch, a main.tmux
+   guard, and tests; the pickers themselves do not change.
+   Tradeoffs: a hosted pane eats ~42 columns of width and reshapes the
+   window; focus management needs the toggle key or guard; per-window slots
+   multiply across windows (canopy scopes them per window and re-clamps on
+   each open); the popup costs no layout and Esc always closes it. The
+   side-status route (canopy 1.0 proper) needs tmux ≥ 3.9 — this machine is
+   3.8a, `side-status` an invalid option — and would replace the fzf board
+   with native format rows, a rewrite rather than a port; it stays a later
+   tier if ever.
+   Recommendation: implement — the pane-hosted variant, opt-in, popup stays
+   default; it delivers the requested switch without touching the board.
+   **Open** — not implemented.
+
+2. **Pinned (favorite) rows and foldable window branches** (canopy's `f`
+   and `Space`; lib/views.sh `view_toggle` writes `@canopy_favorite_window`/
+   `@canopy_favorite_session` and `@canopy_folded`, pinned entries sort
+   first in the outline and sessions views, and the favorites view lists
+   them; the legacy dock "keeps your selection and folded branches").
+   Where it lands: a pin log beside `scripts/mru.sh` in the shared cache
+   namespace (pins are stable identity, recency is not); a `p` bind on the
+   tree picker in the `execute-silent+reload+transform-header` shape the
+   ctrl-x and z binds already use (scripts/pane.sh:180-188); the tree
+   renderer sorts pinned sessions/windows to the top and marks them with a
+   re-skinnable ★ (`TMUX_FZF_GLYPH_*` table). Folding is a per-window flag
+   that hides the pane rows under a window header — the tree builder in
+   `scripts/.pane-render` already groups rows per window, so it is a row
+   filter, not a new layout.
+   Cost: small-to-medium. Recommendation: implement — pins survive restarts
+   and complement the MRU ordering, and folding turns a twenty-pane tree
+   into the windows you care about. **Open** — not implemented.
+
+3. **An alerts view: windows flagged by tmux's own bell, activity and
+   silence** (canopy's `alerts` view; lib/views.sh filters rows on
+   `#{window_bell_flag}`/`#{window_activity_flag}`/`#{window_silence_flag}`,
+   README view table). Nothing in this repo reads those flags — grep finds
+   no `bell_flag`/`activity_flag`/`silence_flag` in scripts/ — and the
+   unread inbox covers agent completions only, so a non-agent pane that
+   beeped while you looked away stays invisible.
+   Where it lands: a new `alerts` mode in `scripts/.pane-render` reusing the
+   tree row renderer over the same snapshot, filtered to flagged windows;
+   reached from the menu catalog (`menu_desc`/`menu_subs`, main.sh:25,50) or
+   a root-table binding next to the agent-nav M-k/M-j pair (main.tmux:84-85).
+   Cost: small. Recommendation: implement — a filter over data the renderer
+   already collects. **Open** — not implemented.
+
+4. **Per-pane command execution tracking with exit status, failures first**
+   (canopy's tasks drawer: "Latest tracked command in each pane, failures
+   first, then running and successful commands", README drawer table; the
+   `examples/task` wrapper records executable, timing and exit code from OSC
+   133, `@canopy_tasks_min_duration` hides short commands, lib/providers.sh
+   collects). This repo's `tasks.sh` is a registry of long-running dev
+   servers and watchers, and `.pane-render` infers running/done from capture
+   and transcripts — there is no exit-code ledger and no failures-first
+   ordering by command outcome.
+   Where it lands: the same sidecar slot pattern the v2 sidecar contract
+   already uses — a `scripts/.task-record` wrapper or an OSC 133 hook on the
+   existing main.tmux hook machinery writes each pane's command result to
+   the cache; `.pane-render` reads it as an extra detail on pane rows and a
+   failures-first sort.
+   Cost: medium. Recommendation: later — the capture heuristics already
+   separate running from done; exit codes are exact but need a wrapper or
+   shell integration the user must adopt. **Open** — not implemented.
+
+5. **Machine stats: CPU, memory, disk, load and uptime** (canopy's system
+   drawer module; README: "CPU, memory, root disk use, load and uptime on
+   the tmux server", "System uses local macOS or Linux tools"). The quota
+   probe (`scripts/quota.sh`) covers agent usage limits and `.status` agent
+   counts; machine load appears nowhere.
+   Where it lands: the one-line menu header slot main.sh already builds for
+   the quota report, or an optional `.status` segment; a one-shot
+   `vmstat`/`df`/`uptime` read on picker open or status refresh — no daemon
+   (canopy's own refresh.sh pauses monitors for hidden drawers; the
+   equivalent here is simply reading only when something is visible).
+   Cost: small-to-medium. Recommendation: later — one number is noise next
+   to per-pane state; bundle it if asked. **Open** — not implemented.
+
+6. **A doctor command for dependencies, bindings and caches** (canopy's
+   `lib/doctor.sh`, and the legacy "run `canopy doctor` to check
+   dependencies, bindings, and hooks", legacy README). The version gates
+   here are real but scattered: the fzf timer/identity/spinner gates in
+   scripts/pane.sh:35-50, the tmux ≥ 3.3 popup requirement in README "Popup
+   Window", and the hand-documented binding collisions (main.tmux's M-k/M-j
+   override note, :81-82).
+   Where it lands: `scripts/doctor.sh` — check the fzf and tmux versions
+   against those gates, whether the launch key and M-k/M-j are occupied,
+   and whether the cache dirs are writable; print a verdict; reference it
+   from the README's troubleshooting, not from a binding.
+   Cost: small. Recommendation: later — cheap and it answers the
+   "picker does not open" class of support, but nothing is broken today.
+   **Open** — not implemented.
+
+Skipped outright, with reasons: the side-status native-rows sidebar as a
+separate entry (it is entry 1's route B — tmux ≥ 3.9 required, this machine
+is 3.8a where `side-status` is an invalid option, and adopting it replaces
+the fzf board with native format rows, canopy 1.0's own rewrite rather than
+a port); the agent-lifecycle drawer reading legacy pane reports
+(lib/providers.sh agents — WAIT/needs-input and `+N` children), because the
+agents contract, the ask state, nested topmost-wins detection and the
+unread inbox already cover what agents need attention here; the rename and
+confirm prompts in the sidebar (conf/prompts.conf, lib/prompts.sh) — the
+menu already dispatches rename for windows and sessions (main.sh
+`menu_desc`); the theme and palette layer (lib/palettes.sh, the Dracula
+view-theme.sh) — the `TMUX_FZF_GLYPH_*`/`TMUX_FZF_COLOR_*` table re-skins
+every mark; mouse row-click routing (lib/mouse.sh, the
+MouseDown1SideStatus bindings) — it exists only for native rows, and fzf
+already handles mouse inside a picker; the timed `set-hook -B` refresh
+monitors (lib/refresh.sh) — the board refreshes through `every(N):reload`
+while open and `.status` refreshes on tmux's own cadence, and monitors only
+matter for a hidden drawer this repo does not have; the compact-width tier
+(`@canopy_compact_width` compared against `#{side-status-width}`) —
+scripts/.envs:20-31's compact-client tier already does this; the
+popup-plus-less snapshot expander (lib/drawer.sh `drawer_popup`) —
+scripts/.preview-full already opens its own popup on alt-v; the SSH drawer
+— .pane-render already parses the ssh destination onto native process rows;
+the module/provider API for third-party drawers (MODULES.md) — a large
+architecture with no demonstrated demand here; and the unload/ownership
+tracking of `side-status-format` (`@canopy_installed`/`@canopy_original`) —
+needed only by the side-status route; the pane variant owns its own pane.
