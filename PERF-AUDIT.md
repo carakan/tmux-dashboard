@@ -56,26 +56,26 @@ spawns.
 5. **Startup chrome before fzf:** `mru.sh prune` 31 ms, `header` 8 ms,
    `.envs` 2 ms — negligible once (1) is fixed.
 
-## Tasks (one per Splash run)
+## Tasks
 
-- **PERF-1 — Instant open, background refresh (progressive render).**
-  `pane.sh switch`/`join` must show the picker immediately: seed fzf with the
-  last rendered tree persisted across picker runs (e.g.
-  `${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/pane-picker/{tree,picks,legend,stamp}`),
-  or a minimal tree built from one `tmux list-panes -a` call when no cache
-  exists; then trigger the full refresh asynchronously (`start:reload` or
-  the first `every` tick) so agent states/subprocess tree land after. Make
-  `render_cached`/`auto` never recompute synchronously: on a stale stamp
-  serve the cached rows and kick a background refresh that updates the cache
-  (the next tick/timer reloads the fresh rows). Header from cache when
-  available.
-- **PERF-2 — Remove the 350 ms sleep from the snapshot (bash + Rust parity).**
-  Use the persistent per-pane `cap/<pid>` samples without blocking: keep the
-  existing rotating proof (previous token differs, age 1..30 s), otherwise
-  record the current sample and let the next refresh (or a background
-  confirm) decide; never sleep inside `compute_snapshot`. Keep frozen-spinner
-  panes from sticking in running (two identical samples across refreshes must
-  end running). Tests for both halves.
+Detailed specs, file:line anchors, tests and acceptance criteria live in
+`PERF-TASKS.md`.
+
+- **PERF-1 — Instant open, background refresh (progressive render).
+  DONE (`781a84c`).** The picker seeds fzf from
+  `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/pane-picker/` (or `.pane-render
+  quick`, one `list-panes` call) and adds `start:reload(refresh)` for the
+  full board; `render_cached` (`auto`) serves the cache and spawns one
+  locked background refresh, never a synchronous recompute. Test:
+  `test/cases/pane-open.t.sh` (29 checks), `pane.t.sh` 111, full suite 46/46.
+- **PERF-2 — Remove the 350 ms sleep from the snapshot (bash + Rust parity).
+  DONE (`e46a7e7`).** No `sleep`/`thread::sleep` in the snapshot path; the
+  per-pane `cap/<pid>` sample is 3 lines (timestamp, busy token, FNV-1a/32
+  screen fingerprint); same token + same fingerprint across refreshes →
+  frozen (done), differing token/fingerprint → running, missing/stale →
+  provisional running (next refresh decides); one capture per pane per
+  refresh. Warm snapshot 0.15–0.20 s → 0.113 s; cold capture path 0.73–1.2 s
+  → 0.32 s. Full suite 46/46 green.
 - **PERF-3 — Bound the cold transcript parse.**
   When the v4 memo is absent or a transcript was rewritten, do not read the
   whole 50-200 MB file into memory; parse a bounded tail (last N lines/bytes
