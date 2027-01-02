@@ -105,7 +105,28 @@ else
         # searches field 2 — returned lines are still "target<sep>display".
         # The header carries the glyph legend and the keys; the popup
         # geometry is owned by .envs.
-        tree="$("$CURRENT_DIR/.pane-render" refresh)"
+        #
+        # Instant open (PERF-1): the seed list is a file read, never a
+        # snapshot. The persistent picker cache holds the lists the last
+        # open's background refresh rendered — copy them into the picker's
+        # cache dir and paint; when none exists, a quick minimal list (one
+        # list-panes call, no states or subprocesses) seeds the first paint.
+        # The full board replaces the seed through the start:reload bind
+        # below, and every later refresh keeps the cache dir warm.
+        picker_cache="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/pane-picker"
+        if [[ -f "$picker_cache/tree" && -f "$picker_cache/picks" && -f "$picker_cache/legend" \
+            && -f "$picker_cache/stamp" && -f "$picker_cache/index" ]]; then
+            for f in tree picks legend stamp index; do
+                printf '%s\n' "$(<"$picker_cache/$f")" > "$pane_cache/$f"
+            done
+            tree="$(< "$pane_cache/tree")"
+            # the [cancel] row .pane-render appends to every list it prints:
+            # field 1 the literal target the handler compares against, field
+            # 2 the styled display, field 3 the id that marks it decoration
+            tree="$tree"$'\n''[cancel]'"$sep"$'\033[2;3m[cancel]\033[0m'"$sep"'cancel'
+        else
+            tree="$("$CURRENT_DIR/.pane-render" quick)"
+        fi
         # The header — title, the legend of the states on screen, the keys —
         # also comes from the renderer: ctrl-x asks for it again after each
         # cycle, so the legend and the active filter stay in step with the
@@ -126,6 +147,7 @@ else
 
         # Binds:
         #   start:pos(N)      open with the cursor on the pane you came from
+        #   start:reload      the full board lands behind the instant seed
         #   change:reload     a query turns the tree into the pickable rows
         #   every(N):reload   the board keeps up with the panes
         #
@@ -141,6 +163,11 @@ else
         render_cmd="'$CURRENT_DIR/.pane-render'"
         binds=()
         (( cursor_row > 0 )) && binds+=(--bind "start:pos($cursor_row)")
+        # The seed list paints instantly; the full board replaces it the
+        # moment the first refresh lands. Both pickers kick it: the seed is
+        # minimal by design and must not stay on screen when a snapshot is
+        # one reload away.
+        binds+=(--bind "start:reload($render_cmd refresh {q})")
         if [[ "$action" == "switch" ]]; then
             binds+=(--bind "change:reload($render_cmd auto {q})")
             # ctrl-x cycles the agent-state filter through every state

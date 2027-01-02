@@ -13,6 +13,12 @@ printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"   # %2 newest, %0
 stub_fzf_pick "$SANDBOX/fzf-dump" 5   # picks line 5: dev:2.3, pane %3
 
 cd "$REPO_ROOT"
+# PERF-1: the picker no longer renders on open — it seeds fzf from the
+# persistent cache a previous open's background refresh left behind, and the
+# full board rides the start:reload bind, which the stub fzf only records.
+# seed_picker_cache (test/lib.sh) runs that one refresh, with the same env
+# the open itself would have used.
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 
 # fzf plumbing: tree display flags on argv, preview command as single argv
@@ -119,6 +125,7 @@ assert_eq "pick recorded" "%3" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-mru/pane")"
 # pickable pane (dev:2.0), while its own window line still shows it inline.
 stub_fzf_pick "$SANDBOX/fzf-dump-2"
 rm -f "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
+seed_picker_cache TMUX_FZF_MRU=0
 TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "MRU=0 restores list order" \
 "dev:2.0
@@ -144,6 +151,7 @@ assert_contains "MRU=0 marks tmux's last pane" "$(printf '\033[1;33m\357\201\240
 # the oldest ranked pane, so it lands after w0)
 stub_fzf_pick "$SANDBOX/fzf-dump-3"
 printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
+seed_picker_cache TMUX_FZF_SWITCH_CURRENT=1
 TMUX_FZF_SWITCH_CURRENT=1 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "SWITCH_CURRENT re-includes the current pane" \
 "dev:2.2
@@ -165,6 +173,7 @@ ops:0.0
 # re-includes the current pane exactly like the global does (same tree).
 stub_fzf_pick "$SANDBOX/fzf-dump-3b"
 printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
+seed_picker_cache TMUX_FZF_SWITCH_CURRENT_PANE=1
 TMUX_FZF_SWITCH_CURRENT_PANE=1 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "SWITCH_CURRENT_PANE=1 re-includes the current pane" \
 "dev:2.2
@@ -193,6 +202,7 @@ mkdir -p "$TAS/panes" "$TAS/parked" "$TAS/wait"
 stub_fzf_pick "$SANDBOX/fzf-dump-5"
 printf 'ask\n' > "$TAS/panes/ops_%5.status"    # %5's capture has no spinner, so the exact ask shows
 printf 'done\n' > "$TAS/panes/dev_%3.status"   # %3's capture shows a spinner - the spinner wins
+seed_picker_cache HOME="$SANDBOX" TMUX_FZF_MRU=0
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN5=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-5" | sed 1d)
 # the needs-you glyph pulses bold or dim depending on the blink parity at
@@ -240,6 +250,7 @@ assert_contains "legend explains the done glyph" "$(printf '\033[1;32m✓\033[0m
 stub_fzf_pick "$SANDBOX/fzf-dump-6"
 printf 'working\n' > "$TAS/panes/dev_%3.status"
 : > "$TAS/parked/dev_%3.parked"
+seed_picker_cache HOME="$SANDBOX" TMUX_FZF_MRU=0
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 line=$(printf '%s\n' "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-6" | sed 1d)" | grep 'w3')
 assert_contains "parked file parks the pane" "claude $(printf '\033[2m⏸\033[0m')" "$line"
@@ -251,11 +262,13 @@ stub_fzf_pick "$SANDBOX/fzf-dump-7"
 rm -f "$TAS/parked/dev_%3.parked"
 printf 'wait\n' > "$TAS/panes/dev_%3.status"
 echo "$(( $(date +%s) + 600 ))" > "$TAS/wait/dev_%3.wait"
+seed_picker_cache HOME="$SANDBOX" TMUX_FZF_MRU=0
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 line=$(printf '%s\n' "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-7" | sed 1d)" | grep 'w3')
 assert_contains "future wait expiry renders hourglass" "claude $(printf '\033[36m⏳\033[0m')" "$line"
 stub_fzf_pick "$SANDBOX/fzf-dump-8"
 echo "$(( $(date +%s) - 10 ))" > "$TAS/wait/dev_%3.wait"
+seed_picker_cache HOME="$SANDBOX" TMUX_FZF_MRU=0
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 [[ -f "$TAS/wait/dev_%3.wait" ]] \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL expired wait file not removed"; } \
@@ -275,6 +288,7 @@ printf 'working\n' > "$TAS/panes/dev_%3.status"
 printf 'wait\n' > "$TAS/panes/ops_%5.status"
 echo "$(( $(date +%s) + 600 ))" > "$TAS/wait/ops_%5.wait"
 stub_fzf_pick "$SANDBOX/fzf-dump-8b"
+seed_picker_cache HOME="$SANDBOX" TMUX_FZF_MRU=0
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN8B=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-8b" | sed 1d)
 assert_contains "session line counts parked panes" \
@@ -285,6 +299,7 @@ assert_contains "session line counts timed waits" \
 # The legend follows the list the filter leaves on screen: a wait-only tree
 # must not advertise busy or ready glyphs it cannot show.
 stub_fzf_pick "$SANDBOX/fzf-dump-8c"
+seed_picker_cache HOME="$SANDBOX" TMUX_FZF_PANE_STATE=wait TMUX_FZF_MRU=0
 HOME="$SANDBOX" TMUX_FZF_PANE_STATE=wait TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV8C=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-8c")
 assert_contains "filtered legend keeps the visible state" \
@@ -301,6 +316,7 @@ stub_fzf_pick "$SANDBOX/fzf-dump-8d"
 rm -f "$TAS/wait/ops_%5.wait"
 long_detail=$(printf 'x%.0s' $(seq 1 60))
 printf "ask${sep}${long_detail}\n" > "$TAS/panes/ops_%5.status"
+seed_picker_cache HOME="$SANDBOX" TMUX_FZF_MRU=0
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN8D=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-8d" | sed 1d)
 cut40=$(printf 'x%.0s' $(seq 1 40))
@@ -328,10 +344,12 @@ assert_contains "flat list carries the ready state" "ops:0.1: claude $(printf '\
 # path styles: fish (default) shortens every directory but the last to one
 # character; full keeps the path verbatim; basename keeps only the project dir
 stub_fzf_pick "$SANDBOX/fzf-dump-9"
+seed_picker_cache TMUX_FZF_PANE_PATH_STYLE=basename
 TMUX_FZF_PANE_PATH_STYLE=basename "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 line=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-9" | sed 1d | grep 'htop')
 assert_contains "basename style keeps project dir" "htop $(printf '\033[34m\033[0m') $(printf '\033[2m· authservice [80x24]\033[0m')" "$line"
 stub_fzf_pick "$SANDBOX/fzf-dump-10"
+seed_picker_cache TMUX_FZF_PANE_PATH_STYLE=full
 TMUX_FZF_PANE_PATH_STYLE=full "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 line=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-10" | sed 1d | grep 'htop')
 assert_contains "full style keeps the verbatim path" "htop $(printf '\033[34m\033[0m') $(printf '\033[2m· ~/dev/authservice [80x24]\033[0m')" "$line"
@@ -342,6 +360,7 @@ assert_contains "full style keeps the verbatim path" "htop $(printf '\033[34m
 stub_tmux
 export STUB_CURRENT="ops:0.0"
 stub_fzf_pick "$SANDBOX/fzf-dump-11"
+seed_picker_cache TMUX_FZF_MRU=0
 TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN11=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-11" | sed 1d)
 assert_contains "current pane annotated on its window line" \
@@ -355,6 +374,7 @@ stub_tmux
 # Glyph legend: the tree header explains only the states on screen, and the
 # cancel row reads as an action (styled field 2, clean target field 1)
 stub_fzf_pick "$SANDBOX/fzf-dump-12"
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV12=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-12" | sed '$d')
 assert_contains "legend explains the running glyph" "$(printf '\033[1;33m⣽\033[0m busy')" "$ARGV12"
@@ -385,6 +405,7 @@ printf '    1     0 S /sbin/launchd\n'
 PSTUB
 chmod +x "$STUB_BIN/ps"
 stub_fzf_pick "$SANDBOX/fzf-dump-13"
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN13=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-13" | sed 1d | sed 's/\x1b\[[0-9;]*m//g')
 printf '%s\n' "$STDIN13" | grep -q 'omp --continue\|claude --resume' \
@@ -402,6 +423,7 @@ stub_tmux
 # --tmux/--popup still wins by fzf's precedence, and the compact layout owns
 # the geometry outright.
 stub_fzf_pick "$SANDBOX/fzf-dump-14"
+seed_picker_cache TMUX_FZF_CLIENT_HEIGHT=40 TMUX_FZF_CLIENT_WIDTH=200
 TMUX_FZF_CLIENT_HEIGHT=40 TMUX_FZF_CLIENT_WIDTH=200 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV14=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-14")
 ENV14=$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump-14")
@@ -410,11 +432,13 @@ grep -q -- '<--tmux' <<< "$ARGV14" \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   tree popup geometry left to the defaults"; }
 assert_contains "tree popup keeps the desktop width" "center,62%" "$ENV14"
 stub_fzf_pick "$SANDBOX/fzf-dump-15"
+seed_picker_cache FZF_DEFAULT_OPTS="--tmux center,80%,50%" TMUX_FZF_CLIENT_HEIGHT=40 TMUX_FZF_CLIENT_WIDTH=200
 FZF_DEFAULT_OPTS="--tmux center,80%,50%" TMUX_FZF_CLIENT_HEIGHT=40 TMUX_FZF_CLIENT_WIDTH=200 \
     "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ENV15=$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump-15")
 assert_contains "a pinned geometry still reaches fzf" "center,80%,50%" "$ENV15"
 stub_fzf_pick "$SANDBOX/fzf-dump-16"
+seed_picker_cache TMUX_FZF_CLIENT_HEIGHT=20 TMUX_FZF_CLIENT_WIDTH=80
 TMUX_FZF_CLIENT_HEIGHT=20 TMUX_FZF_CLIENT_WIDTH=80 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ENV16=$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump-16")
 assert_contains "compact layout owns the geometry" "center,96%,88%" "$ENV16"
@@ -433,6 +457,7 @@ assert_eq "preview skips cancel" "" "$out"
 # where the user was.
 printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 stub_fzf_pick "$SANDBOX/fzf-dump-17"
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV17=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-17")
 STDIN17=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-17" | sed 1d)
@@ -445,6 +470,7 @@ assert_contains "the board refreshes on its own" "every(2):reload(" "$ARGV17"
 # %0 is the newest here while %2 appears after it in the tmux list-panes order.
 printf '%%0\n%%2\n%%0\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 stub_fzf_pick "$SANDBOX/fzf-dump-17b"
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN17B=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-17b" | sed 1d)
 assert_contains "marker picks the newest non-current pane" \
@@ -470,6 +496,7 @@ assert_eq "duplicate MRU log ranks the newest occurrence first" "dev:2.2" \
 export STUB_CURRENT="ops:0.1"
 printf '%%4\n%%5\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 stub_fzf_pick "$SANDBOX/fzf-dump-17c"
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN17C=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-17c" | sed 1d)
 assert_eq "session line targets a pickable pane" "ops:0.0" \
@@ -482,7 +509,11 @@ unset STUB_CURRENT
 # ordered, without the session and window headers and without the subprocess
 # lines — only rows that jump somewhere.
 printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
-PICKS=$("$PWD/scripts/.pane-render" auto "claude" 2>/dev/null)
+# PERF-1: auto serves the cached picks; render them once into a picker cache
+# under the same MRU fixture before asking for the query shape.
+PCDIR_PICKS="$SANDBOX/pc-picks"; mkdir -p "$PCDIR_PICKS"
+TMUX_FZF_PANE_CACHE="$PCDIR_PICKS" "$PWD/scripts/.pane-render" refresh >/dev/null 2>&1
+PICKS=$(TMUX_FZF_PANE_CACHE="$PCDIR_PICKS" "$PWD/scripts/.pane-render" auto "claude" 2>/dev/null)
 assert_eq "picks list holds only pickable panes" \
 "dev:2.2
 dev:2.0
@@ -501,6 +532,7 @@ assert_contains "picks rows name their session and window" "$(printf '\033[2mdev
 # An fzf too old for the timer event keeps the static tree: the picker still
 # works, it just does not refresh on its own.
 stub_fzf_pick "$SANDBOX/fzf-dump-18"
+seed_picker_cache
 STUB_FZF_VERSION=0.60.0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV18=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-18")
 grep -q 'every(' <<< "$ARGV18" \
@@ -515,6 +547,7 @@ assert_contains "old fzf still opens on the marked row" "<start:pos(2)>" "$ARGV1
 # you marked — but the board still refreshes, and the refresh matches the
 # marked rows by their row id, so they survive it.
 stub_fzf_pick "$SANDBOX/fzf-dump-19"
+seed_picker_cache
 "$PWD/scripts/pane.sh" join >/dev/null 2>&1
 ARGV19=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-19")
 grep -q 'change:' <<< "$ARGV19" \
@@ -549,10 +582,12 @@ unset TMUX_FZF_PANE_CACHE
 # The frame rate is a knob: a custom interval shows up in the timer bind,
 # and 0 freezes the spinner while the board keeps refreshing.
 stub_fzf_pick "$SANDBOX/fzf-dump-20"
+seed_picker_cache TMUX_FZF_PANE_SPINNER=0.5
 TMUX_FZF_PANE_SPINNER=0.5 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV20=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-20")
 assert_contains "the frame rate is configurable" "every(0.5):reload(" "$ARGV20"
 stub_fzf_pick "$SANDBOX/fzf-dump-21"
+seed_picker_cache TMUX_FZF_PANE_SPINNER=0
 TMUX_FZF_PANE_SPINNER=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV21=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-21")
 grep -q 'every(0)' <<< "$ARGV21" \
@@ -565,12 +600,14 @@ assert_contains "the board still refreshes while frozen" "every(2):reload(" "$AR
 export STUB_TMUX_LOG="$SANDBOX/tmux.log"
 : > "$STUB_TMUX_LOG"
 stub_fzf_pick "$SANDBOX/fzf-dump-22"
+seed_picker_cache
 STUB_FZF_PICK_GREP='^\[cancel\]' "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 grep -q 'switch-client' "$STUB_TMUX_LOG" \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL enter on [cancel] called switch-client"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   enter on [cancel] leaves switch alone"; }
 : > "$STUB_TMUX_LOG"
 stub_fzf_pick "$SANDBOX/fzf-dump-23"
+seed_picker_cache
 STUB_FZF_PICK_GREP='^\[cancel\]' "$PWD/scripts/pane.sh" join >/dev/null 2>&1
 grep -q 'move-pane' "$STUB_TMUX_LOG" \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL join on [cancel] called move-pane"; } \
@@ -579,6 +616,7 @@ grep -q 'move-pane' "$STUB_TMUX_LOG" \
 # pane target, so the switch chain must run.
 : > "$STUB_TMUX_LOG"
 stub_fzf_pick "$SANDBOX/fzf-dump-24"
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 TMUX_LOG_CONTENT=$(cat "$STUB_TMUX_LOG")
 assert_contains "a real row still switches" "switch-client" "$TMUX_LOG_CONTENT"
@@ -590,6 +628,7 @@ unset STUB_TMUX_LOG
 # back off the picked row. The cancel row carries the literal "cancel".
 # Tree and picks list must both hold the contract, or the joins break.
 stub_fzf_pick "$SANDBOX/fzf-dump-25"
+seed_picker_cache
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN25=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-25" | sed 1d)
 field3_ok() { # field3_ok <rendered-list> — every row's field 3 is %N or cancel
@@ -611,12 +650,14 @@ field3_ok "$PICKS25" \
 # lists — pane.sh prunes dead panes from the log on every open.
 printf '%%4\n' > "$XDG_CACHE_HOME/tmux-fzf-mru/pane"
 stub_fzf_pick "$SANDBOX/fzf-dump-26"
+seed_picker_cache
 STUB_FZF_PICK_GREP='^\[cancel\]' "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 assert_eq "cancel records no MRU entry" "%4" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-mru/pane")"
 
 # The tick and the cache: a tick re-renders the cached list with the spinner
 # moved on and never touches tmux; an auto render serves the cache while it
-# is fresh and recomputes once the stamp goes stale.
+# is fresh, and a stale stamp serves it again while one detached refresh
+# lands behind (PERF-1 — no open or keystroke ever waits for a snapshot).
 export TMUX_FZF_PANE_CACHE="$SANDBOX/cache-tick"
 mkdir -p "$TMUX_FZF_PANE_CACHE"
 export STUB_TMUX_LOG="$SANDBOX/tick.log"
@@ -631,30 +672,43 @@ export STUB_TMUX_LOG="$SANDBOX/tick.log"
 [[ -s "$STUB_TMUX_LOG" ]] \
     && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a fresh cache still called tmux"; } \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a fresh cache is served without tmux"; }
+# A stale stamp never recomputes synchronously: the cached rows are served
+# at once — the sentinel below survives only if the list came from the cache
+# — and one detached refresh lands behind, finishing before the next section
+# reads the cache again (the lock is held for exactly that window).
+printf '%s\n' "dev:9.9${sep}STALE-SERVED${sep}%9" >> "$TMUX_FZF_PANE_CACHE/tree"
 echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
 : > "$STUB_TMUX_LOG"
-"$PWD/scripts/.pane-render" auto >/dev/null 2>&1
-[[ -s "$STUB_TMUX_LOG" ]] \
-    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale cache recomputes"; } \
-    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale cache was served from cache"; }
+STALE_OUT=$("$PWD/scripts/.pane-render" auto 2>/dev/null)
+if [[ -n "$STALE_OUT" && "$STALE_OUT" == *"STALE-SERVED"* ]]; then
+    TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale cache serves the cached rows at once"
+else
+    TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale cache did not serve the cached rows"
+fi
+_stale_wait=0
+while [ -d "$TMUX_FZF_PANE_CACHE/.refresh.lock" ] && [ $_stale_wait -lt 100 ]; do
+    sleep 0.1; _stale_wait=$((_stale_wait + 1))
+done
+[ -s "$STUB_TMUX_LOG" ] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the stale cache refreshes in the background"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the background refresh never ran"; }
 
 # stuck: a rotating spinner over a process tree that burns no CPU demotes to
 # the stuck glyph once the threshold is past; moving CPU keeps it running.
-# A fresh stub with its own dump: the stub above points at fzf-dump-2, and
-# the tree cache must be forced stale between renders or the second render
-# is served from cache and never re-judges.
+# The judgment lives in the snapshot, so the seeded cache is rendered twice
+# under the same CPU fixture — the first seed plants the sample, the second
+# calls it stuck — and the picker then serves that tree (PERF-1: the picker
+# seeds from the persistent cache instead of rendering on open).
 rm -f "$XDG_CACHE_HOME/tmux-fzf/stuck/"* 2>/dev/null
 stub_fzf_pick "$SANDBOX/fzf-dump-stuck" 5
-echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
-STUB_PS_CPU="0:00.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
-echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
+seed_picker_cache STUB_PS_CPU="0:00.00" TMUX_FZF_STUCK_SECS=0
+seed_picker_cache STUB_PS_CPU="0:00.00" TMUX_FZF_STUCK_SECS=0
 STUB_PS_CPU="0:00.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-stuck" | sed 1d)
 assert_contains "idle CPU demotes a rotating spinner to stuck" "⚠" "$STDIN"
 rm -f "$XDG_CACHE_HOME/tmux-fzf/stuck/"* 2>/dev/null
-echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
-STUB_PS_CPU="0:05.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
-echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
+seed_picker_cache STUB_PS_CPU="0:05.00" TMUX_FZF_STUCK_SECS=0
+seed_picker_cache STUB_PS_CPU="0:09.00" TMUX_FZF_STUCK_SECS=0
 STUB_PS_CPU="0:09.00" TMUX_FZF_STUCK_SECS=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-stuck" | sed 1d)
 [[ "$STDIN" != *⚠* ]] \

@@ -56,6 +56,8 @@ assert_contains "session counts ready" "$(printf '\033[32m󰺃 1\033[0m')" "$lin
 
 # the legend names ready, not idle
 stub_fzf_pick "$SANDBOX/dump-legend"
+# PERF-1: the picker seeds from the persistent cache — render it first.
+seed_picker_cache
 HOME="$SANDBOX" "$REPO_ROOT/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV_L=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/dump-legend")
 assert_contains "legend explains done" "$(printf '\033[1;32m✓\033[0m done')" "$ARGV_L"

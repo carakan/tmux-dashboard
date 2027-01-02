@@ -12,6 +12,9 @@ export HOME="$SANDBOX"
 # a running-only filter: the dev tree survives with its running pane, ops —
 # which has none — disappears entirely
 stub_fzf_pick "$SANDBOX/dump-running"
+# PERF-1: the picker seeds from the persistent cache — render it with the
+# same filter the open would have used.
+seed_picker_cache TMUX_FZF_PANE_STATE=running TMUX_FZF_MRU=0
 TMUX_FZF_PANE_STATE=running TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN_R=$(sed -n '/== STDIN/,$p' "$SANDBOX/dump-running" | sed 1d)
 assert_contains "running filter keeps the running pane" "dev:2.3" "$STDIN_R"
@@ -21,6 +24,7 @@ printf '%s\n' "$STDIN_R" | cut -d"$sep" -f1 | grep -q '^ops' \
 
 # a ready-only filter flips it: ops survives, dev disappears
 stub_fzf_pick "$SANDBOX/dump-ready"
+seed_picker_cache TMUX_FZF_PANE_STATE=ready TMUX_FZF_MRU=0
 TMUX_FZF_PANE_STATE=ready TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN_I=$(sed -n '/== STDIN/,$p' "$SANDBOX/dump-ready" | sed 1d)
 assert_contains "ready filter keeps the ready pane" "ops:0.1" "$STDIN_I"
@@ -30,6 +34,7 @@ printf '%s\n' "$STDIN_I" | cut -d"$sep" -f1 | grep -q '^dev' \
 
 # the switch picker carries the ctrl-x cycle bind and says so in its header
 stub_fzf_pick "$SANDBOX/dump-cycle"
+seed_picker_cache TMUX_FZF_MRU=0
 TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV_C=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/dump-cycle")
 assert_contains "ctrl-x cycles the state filter" "ctrl-x:execute-silent(" "$ARGV_C"

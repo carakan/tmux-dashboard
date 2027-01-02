@@ -297,6 +297,21 @@ STUB
     chmod +x "$STUB_BIN/fzf"
 }
 
+seed_picker_cache() { # seed_picker_cache [VAR=val ...] — populate the
+              # persistent picker cache (${XDG_CACHE_HOME}/tmux-fzf/pane-picker)
+              # the way a previous open's background refresh would have left
+              # it: one full .pane-render refresh under the given environment.
+              # PERF-1: the picker seeds fzf from that cache (a quick minimal
+              # list when none exists), and the full snapshot arrives through
+              # the start:reload bind, which the stub fzf only records — so
+              # every tree assertion needs the cache seeded first.
+    local pc="$SANDBOX/pc-seed"
+    rm -rf "$pc" "$XDG_CACHE_HOME/tmux-fzf/pane-picker"
+    mkdir -p "$pc"
+    env TMUX_FZF_PANE_CACHE="$pc" "$@" "$REPO_ROOT/scripts/.pane-render" refresh >/dev/null 2>&1
+    rm -rf "$pc"
+}
+
 finish() { # finish <case-name> — report and clean the sandbox
     local name="$1"
     if [ "$TESTS_FAIL" -eq 0 ]; then

@@ -8,6 +8,13 @@
 #                                  it grew stale
 #   .pane-render tick [query]      re-print the cached list with the spinner
 #                                  moved one frame — no tmux calls
+#   .pane-render quick [query]     minimal seed list: one list-panes call and
+#                                  the current-pane probe — no ps, no git, no
+#                                  capture, no sidecar reads, no rust snapshot.
+#                                  Pane rows only: no state glyphs, no
+#                                  subprocess tree, no badges. The picker
+#                                  seeds its first paint from this when no
+#                                  cache exists (PERF-1).
 #   .pane-render flat              print the flat "S:W.P: detail" list
 #   .pane-render status            print the per-state agent counts for a
 #                                  tmux status segment (scripts/.status)
@@ -70,6 +77,12 @@ if [[ -z "$cache_dir" ]]; then
     trap 'rm -rf "$cache_dir"' EXIT
     mkdir -p "$cache_dir"
 fi
+
+# The persistent picker cache: the last rendered lists survive the picker
+# run that produced them, so the next open seeds fzf from files instead of
+# waiting for a fresh snapshot. render_fresh writes them after every full
+# render; scripts/pane.sh seeds the next open from them.
+picker_cache="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/pane-picker"
 
 # Seconds between two live refreshes of the tree (0 turns the live board
 # off). The same number is how long a cached list may be used before it is
@@ -2768,6 +2781,49 @@ cache_write() {
     printf '%s\n' "$2" 2>/dev/null > "$cache_dir/$1.tmp" && mv -f "$cache_dir/$1.tmp" "$cache_dir/$1" 2>/dev/null
 }
 
+# persist_picker_cache — copy the rendered lists into the persistent picker
+# cache, so the next open seeds fzf from files (PERF-1). Temp file plus
+# rename: the same atomicity cache_write gives the picker's own dir.
+persist_picker_cache() {
+    local f content
+    [[ -d "$cache_dir" ]] || return 0
+    mkdir -p "$picker_cache" 2>/dev/null || return 0
+    for f in tree picks legend stamp index; do
+        [[ -f "$cache_dir/$f" ]] || continue
+        content="$(< "$cache_dir/$f")"
+        printf '%s\n' "$content" > "$picker_cache/$f.tmp" 2>/dev/null \
+            && mv -f "$picker_cache/$f.tmp" "$picker_cache/$f" 2>/dev/null
+    done
+}
+
+# spawn_refresh — kick ONE detached full refresh unless one is already in
+# flight: a burst of keystrokes on a stale stamp must not stack refreshes.
+# The lock is a directory (mkdir is atomic across processes); the epoch in
+# its age file lets a later keystroke reclaim a lock whose owner died. The
+# child inherits the picker's cache dir, so the fresh lists land where the
+# next reload reads — and render_fresh persists them for the next open.
+spawn_refresh() {
+    local lock="$cache_dir/.refresh.lock" now at
+    [[ -d "$cache_dir" ]] || return 0
+    now=$(date +%s)
+    if [[ -d "$lock" ]]; then
+        at=0
+        [[ -f "$lock/at" ]] && at="$(< "$lock/at")"
+        [[ "$at" =~ ^[0-9]+$ ]] || at=0
+        # a lock younger than the stale budget means a refresh is in flight
+        (( now - at <= 10 )) && return 0
+        rm -rf "$lock"
+    fi
+    mkdir "$lock" 2>/dev/null || return 0
+    printf '%s\n' "$now" > "$lock/at" 2>/dev/null
+    (
+        # the age file goes with the lock: rm, not rmdir, so the lock never
+        # outlives its owner
+        trap 'rm -rf "$lock" 2>/dev/null' EXIT
+        TMUX_FZF_PANE_CACHE="$cache_dir" "$0" refresh >/dev/null 2>&1
+    ) &
+}
+
 # render_fresh — recompute the snapshot and both lists, cache them and print
 # the one the query asks for.
 render_fresh() {
@@ -2782,6 +2838,8 @@ render_fresh() {
     cache_write picks "$picks_rows"
     cache_write legend "$(render_legend)"
     cache_write stamp "$(date +%s)"
+    # the next open seeds from these files instead of a fresh snapshot
+    persist_picker_cache
     if [[ "$want" == "tree" ]]; then
         printf '%s\n%s\n' "$tree_rows" "$cancel_row"
     else
@@ -2789,7 +2847,10 @@ render_fresh() {
     fi
 }
 
-# render_cached — print the cached list, recomputing it when it grew stale.
+# render_cached — print the cached list, never recomputing synchronously: a
+# stale stamp or a missing list serves what is on disk (the quick minimal
+# list when nothing is) and lets one detached background refresh land the
+# fresh render — a keystroke never waits for a snapshot.
 render_cached() {
     local want stamp now content
     list_for "$query"
@@ -2798,15 +2859,25 @@ render_cached() {
     [[ -f "$cache_dir/stamp" ]] && stamp="$(< "$cache_dir/stamp")"
     [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
     now=$(date +%s)
-    if [[ ! -f "$cache_dir/$want" ]] || (( now - stamp > refresh_secs )); then
-        render_fresh
-    else
-        # every keystroke reloads through here: read the cached list with a
-        # builtin instead of forking cat (the pattern render_tick uses)
+    if [[ -f "$cache_dir/$want" ]] && (( now - stamp <= refresh_secs )); then
+        # fresh: serve the cache. every keystroke reloads through here: read
+        # the cached list with a builtin instead of forking cat (the pattern
+        # render_tick uses)
         IFS= read -r -d '' content < "$cache_dir/$want" 2>/dev/null || true
         printf '%s' "$content"
         printf '%s\n' "$cancel_row"
+        return 0
     fi
+    # stale or missing: serve what is on disk now — the cached list, or the
+    # quick minimal list when nothing is — and refresh behind it
+    if [[ -f "$cache_dir/$want" ]]; then
+        IFS= read -r -d '' content < "$cache_dir/$want" 2>/dev/null || true
+        printf '%s' "$content"
+        printf '%s\n' "$cancel_row"
+    else
+        render_quick
+    fi
+    spawn_refresh
 }
 
 # render_tick — one animation frame: the cached list with the spinner moved
@@ -2838,6 +2909,51 @@ render_tick() {
     fi
     printf '%s' "$content"
     printf '%s\n' "$cancel_row"
+}
+
+# render_quick — the minimal seed list (PERF-1): one tmux list-panes call
+# and one display-message for the current pane; no ps, no git, no
+# capture-pane, no sidecar reads, no rust snapshot. The shared renderers
+# run with empty agent/status/detail/git globals, so the tree and the
+# pickable rows carry pane names, targets and paths only — no state
+# glyphs, no subprocess tree, no badges. The MRU log still orders the rows
+# (a file read) and the current pane still stays out of the pickable rows.
+# The full snapshot replaces the seed on the first background refresh.
+render_quick() {
+    local want tree_rows picks_rows fmt
+    list_for "$query"
+    want="$want_list"
+    source "$CURRENT_DIR/.envs"
+    current_pane=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#S:#{window_index}.#{pane_index}')
+    if [ "$(tmux_fzf_include_current "$TMUX_FZF_SWITCH_CURRENT_PANE")" = "1" ]; then
+        excl_current=0
+    else
+        excl_current=1
+    fi
+    if [ "${TMUX_FZF_MRU:-1}" != "0" ] && [ -x "$CURRENT_DIR/mru.sh" ]; then
+        mru_file="$("$CURRENT_DIR/mru.sh" file)"
+    fi
+    if [[ -z "$TMUX_FZF_PANE_FORMAT" ]]; then
+        fmt='#{pane_current_command} · #{pane_current_path}#{?pane_active, ●,}#{?window_zoomed_flag, 󰩨,}'
+    else
+        fmt="$TMUX_FZF_PANE_FORMAT"
+    fi
+    # the same single list-panes pass compute_snapshot makes: the rows the
+    # renderers receive are byte-identical, only the enrichment is missing
+    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${fmt}${sep}#{pane_current_path}${sep}#{pane_pid}${sep}#{@tmfzf-parent}${sep}#{@tmfzf-orchestrator}${sep}#{pane_last_output_time}${sep}#{pane_title}")
+    agent_names=""; pane_statuses=""; pane_details=""; git_badges=""; nbusy=""
+    export agent_names pane_statuses pane_details git_badges nbusy
+    tree_rows="$(render_tree)"
+    picks_rows="$(render_picks)"
+    cache_write tree "$tree_rows"
+    cache_write picks "$picks_rows"
+    cache_write legend "$(render_legend)"
+    cache_write stamp "$(date +%s)"
+    if [[ "$want" == "tree" ]]; then
+        printf '%s\n%s\n' "$tree_rows" "$cancel_row"
+    else
+        printf '%s\n%s\n' "$picks_rows" "$cancel_row"
+    fi
 }
 
 case "$mode" in
@@ -3007,6 +3123,9 @@ case "$mode" in
     tick)
         render_tick
         ;;
+    quick)
+        render_quick
+        ;;
     refresh)
         render_fresh
         ;;
@@ -3014,7 +3133,7 @@ case "$mode" in
         render_cached
         ;;
     *)
-        echo "usage: .pane-render refresh|auto|tick [query] | flat | status | agents | cycle [query] | header [switch|join] | why <pane> | snooze <session-or-target> [duration] | snooze-expiry <session> | snoozes" >&2
+        echo "usage: .pane-render refresh|auto|tick|quick [query] | flat | status | agents | cycle [query] | header [switch|join] | why <pane> | snooze <session-or-target> [duration] | snooze-expiry <session> | snoozes" >&2
         exit 1
         ;;
 esac
