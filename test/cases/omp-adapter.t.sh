@@ -22,6 +22,14 @@ if [ "${1:-}" = "-o" ] && [ "${2:-}" = "time=" ]; then
     for p in "$@"; do printf '%s\n' "${STUB_PS_CPU:-0:00.00}"; done
     exit 0
 fi
+# PERF-4 batch form: one ps answers every deferred stuck check — the snapshot
+# asks "ps -o pid= -o time= -p <pids...>" and parses "pid time" pairs
+if [ "${1:-}" = "-o" ] && [ "${2:-}" = "pid=" ] && [ "${3:-}" = "-o" ] && [ "${4:-}" = "time=" ]; then
+    shift 4
+    [ "${1:-}" = "-p" ] && shift
+    for p in "$@"; do printf '%s %s\n' "$p" "${STUB_PS_CPU:-0:00.00}"; done
+    exit 0
+fi
 printf '  5015  4800 S node /usr/local/bin/claude --resume\n'
 printf '  5016  4802 S omp --resume\n'
 printf '  5014  4801 S claude --resume\n'

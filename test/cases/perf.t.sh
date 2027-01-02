@@ -224,13 +224,16 @@ no_sleep "the rotating snapshot never sleeps"
 assert_eq "the sample stores the fresh token" "⠙" "$(sed -n 2p "$capdir/%5")"
 
 # a stale sample (older than the 30s window) is not trusted: running
-# provisionally, and the refresh replaces it with a fresh one
-printf '%s\n⠙\n0\n' "$(( $(date +%s) - 120 ))" > "$capdir/%5"
+# provisionally, and the refresh replaces it with a fresh one. The clock is
+# read before the snapshot: a sample stamped at or after it is the fresh one —
+# reading it afterwards would race a second boundary.
+now2=$(date +%s)
+printf '%s\n⠙\n0\n' "$(( now2 - 120 ))" > "$capdir/%5"
 : > "$SANDBOX/sleep.log"
 st=$(state_of %5 TMUX_FZF_NO_RUST=1 STUB_CAP_LINE='⠙')
 assert_eq "a stale sample reads running provisionally" "running" "$st"
 no_sleep "the stale snapshot never sleeps"
-[[ "$(sed -n 1p "$capdir/%5")" -ge "$(date +%s)" ]] \
+[[ "$(sed -n 1p "$capdir/%5")" -ge "$now2" ]] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the stale sample is refreshed"; } \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the stale sample was not refreshed"; }
 
@@ -278,5 +281,84 @@ if [ -x "$RUST_BIN" ]; then
         && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   bash honours the rust-written frozen sample"; } \
         || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL bash disagreed with the rust fingerprint"; }
 fi
+
+# --- 3. the captures run concurrently ---------------------------------------
+# PERF-4: the snapshot pre-captures nothing it can resolve earlier, and the
+# captures it cannot avoid run side by side — a serial snapshot's capture
+# start/end pairs interleave, a concurrent one's do not. The wrapper below
+# logs a start and an end stamp around a 0.3s burn per capture, answers the
+# three agent panes (%3, %4, %5) with a busy frame so all three enter the
+# capture pool, and the rest answer empty. Both halves are probed: the rust
+# binary and the bash fallback must overlap their captures alike, and the
+# published STATUS block must keep the row order either way.
+mv "$STUB_BIN/tmux" "$STUB_BIN/tmux.sec2"
+cat > "$STUB_BIN/tmux" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = capture-pane ]; then
+    stamp() {
+        local t="\${EPOCHREALTIME:-}" s u
+        if [ -n "\$t" ]; then
+            s="\${t%%.*}"; u="\${t#*.}"
+            printf '%s' \$(( s * 1000 + 10#\${u:0:3} ))
+        else
+            printf '%s' "\$(date +%s)000"
+        fi
+    }
+    printf 'start %s %s\n' "\$(stamp)" "\$*" >> "$SANDBOX/capov.log"
+    read -t 0.3 _ < /dev/zero 2>/dev/null || true
+    printf 'end %s %s\n' "\$(stamp)" "\$*" >> "$SANDBOX/capov.log"
+    case "\$*" in
+        *"-t %3"* | *"-t %4"* | *"-t %5"*)
+            printf '⣾ thinking\nesc to interrupt\n' ;;
+    esac
+    exit 0
+fi
+exec "$STUB_BIN/tmux.sec2" "\$@"
+EOF
+chmod +x "$STUB_BIN/tmux"
+
+capov_check() { # capov_check <label> [env...] — one half's snapshot: every
+                # unresolved pane captured once, the captures overlap, and the
+                # STATUS block keeps the row order
+    local label="$1"; shift
+    local n c ovl st
+    : > "$SANDBOX/capov.log"
+    env "$@" "$R" agents >/dev/null 2>&1
+    n=$(grep -c '^start' "$SANDBOX/capov.log" 2>/dev/null)
+    if [ "${n:-0}" -ge 3 ]; then
+        TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the $label snapshot captures every unresolved pane ($n)"
+    else
+        TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the $label snapshot captured only ${n:-0} panes"
+    fi
+    for c in '%3' '%4' '%5'; do
+        n=$(grep '^start' "$SANDBOX/capov.log" 2>/dev/null | grep -c -- "-t $c")
+        if [ "$n" = "1" ]; then
+            TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the $label snapshot captures $c exactly once"
+        else
+            TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the $label snapshot captured $c $n times"
+        fi
+    done
+    # a serial snapshot's pairs interleave (start_i < end_i < start_j); a
+    # concurrent one starts every capture before the first ends
+    ovl=$(awk '/^start/{s[++ns]=$2;next} /^end/{e[++ne]=$2;next}
+               END{c=0; for(i=1;i<=ns;i++) for(j=i+1;j<=ns;j++)
+                       if ((s[j]+0) < (e[i]+0)) c++
+                   print c}' "$SANDBOX/capov.log" 2>/dev/null)
+    if [ "${ovl:-0}" -ge 2 ]; then
+        TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the $label captures overlap ($ovl concurrent pairs)"
+    else
+        TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the $label captures ran one by one ($ovl concurrent pairs)"
+    fi
+    st=$(env "$@" "$R" snapdump 2>/dev/null | awk -F"$sep" '
+        /^STATUS$/{f=1;next} /^[A-Z]+$/{f=0} f{printf "%s%s", (n++?" ":""), $1} END{print ""}')
+    if [ "$st" = "%1 %2 %3 %5 %4" ]; then
+        TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the $label STATUS block keeps the row order"
+    else
+        TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the $label STATUS block reordered ($st)"
+    fi
+}
+
+capov_check "rust"
+capov_check "bash" TMUX_FZF_NO_RUST=1
 
 finish "perf.t.sh"
