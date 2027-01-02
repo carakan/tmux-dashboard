@@ -1164,47 +1164,42 @@ fn parse_cpu_time(s: &str) -> f64 {
     days * 86400.0 + secs
 }
 
-/// Cumulative CPU seconds of the agent and its direct children, summed the
-/// way the bash half sums it: one float total, truncated once at the end.
-fn cpu_seconds(pids: &[String]) -> Option<i64> {
+/// PERF-4: one ps for every pid a batched stuck check needs — "pid time"
+/// lines the caller sums per agent subtree. None when the ps itself failed:
+/// the per-agent path answered that by dropping the sample and reading
+/// alive, and the batched judge does the same for every candidate.
+fn cpu_seconds_batch(pids: &[String]) -> Option<std::collections::HashMap<String, i64>> {
     let out = std::process::Command::new("ps")
+        .arg("-o")
+        .arg("pid=")
         .arg("-o")
         .arg("time=")
         .arg("-p")
         .args(pids)
         .output()
         .ok()?;
-    let mut total = 0.0f64;
+    let mut map = std::collections::HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if line.trim().is_empty() {
-            continue;
+        let mut it = line.split_whitespace();
+        if let (Some(p), Some(t)) = (it.next(), it.next()) {
+            map.insert(p.to_string(), parse_cpu_time(t) as i64);
         }
-        total += parse_cpu_time(line);
     }
-    Some(total as i64)
+    Some(map)
 }
 
-/// True while the agent's cumulative CPU time has not moved for `thr`
-/// seconds: a rotating spinner only means progress while the process behind
-/// it burns CPU. Two samples in a persistent cache decide it — the first
-/// render plants one, every later render compares. Mirrors cpu_idle_long in
-/// the bash half: same cache file, same format, same decision.
-fn cpu_idle_long(pid: &str, thr: u64, now: u64, kids: Option<&Vec<String>>, stuck_dir: &std::path::Path) -> bool {
+/// The plant/compare half of the stuck check: given the current CPU total,
+/// decide whether the tree has been still for `thr` seconds and keep the
+/// two-sample cache current. True while the agent's cumulative CPU time has
+/// not moved for `thr` seconds: a rotating spinner only means progress while
+/// the process behind it burns CPU. Two samples in a persistent cache decide
+/// it — the first render plants one, every later render compares. Mirrors
+/// cpu_judge in the bash half: same cache file, same format, same decision.
+fn cpu_idle_judge(pid: &str, thr: u64, now: u64, cur: i64, stuck_dir: &std::path::Path) -> bool {
     let f = stuck_dir.join(pid);
     if std::env::var("TMUX_FZF_DBG_STUCK").is_ok() {
         eprintln!("DBG rust cpu_idle_long enter pid={pid} thr={thr} now={now} f={:?}", f);
     }
-    let mut pids = vec![pid.to_string()];
-    if let Some(k) = kids {
-        pids.extend(k.iter().cloned());
-    }
-    let cur = match cpu_seconds(&pids) {
-        Some(v) => v,
-        None => {
-            let _ = std::fs::remove_file(&f);
-            return false;
-        }
-    };
     if let Ok(prev) = std::fs::read_to_string(&f) {
         let mut it = prev.split('\t');
         let pc = it.next().unwrap_or("").trim();
@@ -1481,12 +1476,33 @@ fn build_snapshot() -> io::Result<Snapshot> {
     // half's, one rule in two languages.
     let ack_dir = cache_home().join("tmux-fzf").join("ack");
     let _ = std::fs::create_dir_all(&ack_dir);
-    for row in &rows {
+    // PERF-4 two-phase state loop: phase A runs every layer that precedes
+    // the capture — the structured decision, the transcript adapter, the
+    // fresh sidecar, the title hint, the native-process check — and records
+    // the panes still unresolved; phase B captures those panes
+    // concurrently; phase C feeds the capture texts through the busy/ask
+    // logic and the finish/ack/snooze tail in the original row order, so
+    // every published block keeps its bytes.
+    struct PaneFacts {
+        /// the state the pre-capture layers settled on (empty = unresolved)
+        state: String,
+        finish_ts: Option<u64>,
+        ack_evid: Option<u64>,
+        /// the pane went through the agent branch: the done window and the
+        /// ack check are agent-branch code, and the tail keeps them there
+        agent_branch: bool,
+        /// an agent pid whose CPU stuck check the batched sample must answer
+        /// (a title-hint running defers its check like a capture-busy one)
+        stuck_pid: Option<String>,
+    }
+    let mut facts: Vec<Option<PaneFacts>> = (0..rows.len()).map(|_| None).collect();
+    // (row index, pane id) per pane the capture heuristic must judge
+    let mut cap_jobs: Vec<(usize, String)> = Vec::new();
+    for (row_idx, row) in rows.iter().enumerate() {
         if row.len() < 10 {
             continue;
         }
         let pid = &row[0];
-        let last_out = row.get(12).map(String::as_str).unwrap_or("").trim();
         // field 14: the pane title — the fast state hint. No trim: the bash
         // half's read keeps the field verbatim and both halves must agree.
         let title = row.get(13).map(String::as_str).unwrap_or("");
@@ -1512,6 +1528,8 @@ fn build_snapshot() -> io::Result<Snapshot> {
         // sidecar or the transcript adapter (P0-7 ack); the capture-inferred
         // states fall back to last_out at the comparison
         let mut ack_evid: Option<u64> = None;
+        // an agent pid whose CPU stuck check defers to the batched sample
+        let mut stuck_pid: Option<String> = None;
         if dead == "1" {
             state = "dead".into();
         } else if agent_roots.contains(root)
@@ -1807,114 +1825,257 @@ fn build_snapshot() -> io::Result<Snapshot> {
                         state = "ask".into();
                     } else if title_braille && title.chars().nth(1) == Some(' ') {
                         state = "running".into();
+                        // PERF-4: the CPU stuck check defers to the batched
+                        // sample — one ps answers every deferred check, and
+                        // the verdict lands in phase C before the tail
                         if let Some(apid) = agent_pids.get(&row[9]) {
-                            let thr: u64 = std::env::var("TMUX_FZF_STUCK_SECS")
-                                .ok()
-                                .and_then(|v| v.parse().ok())
-                                .unwrap_or(600);
-                            if cpu_idle_long(
-                                apid,
-                                thr,
-                                tas_now,
-                                ps.children.get(apid),
-                                &cache_home().join("tmux-fzf").join("stuck"),
-                            ) {
-                                state = "stuck".into();
-                            }
+                            stuck_pid = Some(apid.clone());
                         }
                     }
                 }
                 if state.is_empty() {
-                    let captured =
-                        tmux_cmd(&["capture-pane", "-p", "-t", pid, "-S", "-5"])
-                            .unwrap_or_default();
-                    let mut busy_tok = busy_sig(&captured);
-                    if busy_tok.is_empty() {
-                        // the vocabulary missed: the structural activity
-                        // glyphs (⏺, a line-leading ·, with …) still read busy
-                        busy_tok = busy_struct(&captured);
-                    }
-                    if !busy_tok.is_empty() {
-                        // A spinner that is not moving is a remnant of a turn
-                        // that already finished. The persistent per-pane
-                        // sample — timestamp, busy token, and a fingerprint
-                        // of the captured screen (the same file the bash half
-                        // reads and writes) — decides without a re-sample
-                        // sleep: the token rotating between refreshes, or the
-                        // screen fingerprint changing, proves the pane is
-                        // still working; an identical sample is a frozen
-                        // remnant and falls through to done. A missing, stale
-                        // or malformed sample (including the legacy two-line
-                        // form) reads running provisionally: the fresh
-                        // three-line sample lets the next refresh, at most
-                        // two seconds away, decide — a frozen remnant clears
-                        // there.
-                        let cap_cf = cache_home().join("tmux-fzf").join("cap").join(pid);
-                        // The bash half hashes the capture as its shell holds
-                        // it — command substitution strips the trailing
-                        // newlines — so the fingerprint hashes the same shape.
-                        let cap_fp = cap_fingerprint(captured.trim_end_matches('\n'));
-                        let mut frozen = false;
-                        if let Ok(text) = std::fs::read_to_string(&cap_cf) {
-                            let lines: Vec<&str> = text.lines().collect();
-                            if lines.len() == 3 {
-                                if let Ok(ts) = lines[0].trim().parse::<u64>() {
-                                    if tas_now.saturating_sub(ts) <= 30 {
-                                        frozen = lines[1] == busy_tok
-                                            && lines[2].trim() == cap_fp.to_string();
-                                    }
-                                }
-                            }
-                        }
-                        if !frozen {
-                            // rotating, the screen still changing, or no
-                            // usable sample to judge by: running
-                            state = "running".into();
-                        }
-                        if state == "running" {
-                            // A rotating spinner only means progress while
-                            // the agent's process burns CPU: a hung tool
-                            // call keeps the TUI animating over an idle tree
-                            if std::env::var("TMUX_FZF_DBG_STUCK").is_ok() {
-                                eprintln!("DBG rust busy row={:?} apids={:?}", row[9], agent_pids);
-                            }
-                            if let Some(apid) = agent_pids.get(&row[9]) {
-                                let thr: u64 = std::env::var("TMUX_FZF_STUCK_SECS")
-                                    .ok()
-                                    .and_then(|v| v.parse().ok())
-                                    .unwrap_or(600);
-                                if cpu_idle_long(
-                                    apid,
-                                    thr,
-                                    tas_now,
-                                    ps.children.get(apid),
-                                    &cache_home().join("tmux-fzf").join("stuck"),
-                                ) {
-                                    state = "stuck".into();
-                                }
-                            }
-                        }
-                        // this refresh's token and screen fingerprint feed
-                        // the next refresh's check
-                        if let Some(parent) = cap_cf.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let cap_tmp = cap_cf.with_extension("tmp");
-                        if std::fs::write(&cap_tmp, format!("{}\n{}\n{}\n", tas_now, busy_tok, cap_fp)).is_ok() {
-                            let _ = std::fs::rename(&cap_tmp, &cap_cf);
-                        }
-                    } else if ASK_MARKS.iter().any(|m| captured.contains(m))
-                        || ask_struct(&captured)
-                    {
-                        state = "ask".into();
-                    }
-                }
-                // no sign of a running turn: the turn is over (or the agent
-                // sits at its prompt); the window below picks done or ready
-                if state.is_empty() {
-                    state = "done".into();
+                    // PERF-4 phase A ends at the capture boundary: the pane
+                    // joins the concurrent capture pool, and its busy/ask
+                    // logic plus the finish/ack/snooze tail wait for phase C
+                    // in the original row order.
+                    facts[row_idx] = Some(PaneFacts {
+                        state: String::new(),
+                        finish_ts: None,
+                        ack_evid: None,
+                        agent_branch: true,
+                        stuck_pid,
+                    });
+                    cap_jobs.push((row_idx, pid.clone()));
+                    continue;
                 }
             }
+            // The agent branch settled on a state before the capture
+            // boundary; phase C runs this pane's tail in row order.
+            facts[row_idx] = Some(PaneFacts {
+                state,
+                finish_ts,
+                ack_evid,
+                agent_branch: true,
+                stuck_pid,
+            });
+            continue;
+        } else {
+            // Native process state: a pane with no agent whose foreground
+            // command is neither a shell nor empty is busy — ruby, ssh,
+            // nvim, top, less … — and shows the same spinner an agent runs
+            // on. A shell at its prompt stays stateless, as before. The
+            // nbusy list keeps these panes out of the agents contract.
+            if native_busy(pcmd) {
+                state = "running".into();
+                nbusy.push(pid.clone());
+            }
+            facts[row_idx] = Some(PaneFacts {
+                state,
+                finish_ts: None,
+                ack_evid: None,
+                agent_branch: false,
+                stuck_pid: None,
+            });
+            continue;
+        }
+        // Dead panes carry their state straight from tmux's dead flag.
+        facts[row_idx] = Some(PaneFacts {
+            state,
+            finish_ts: None,
+            ack_evid: None,
+            agent_branch: false,
+            stuck_pid: None,
+        });
+    }
+
+    // PERF-4 phase B: the unresolved panes capture concurrently — a bounded
+    // pool of threads, eight at a time, so a refresh with several ambiguous
+    // panes pays one capture latency instead of one per pane. A failed
+    // capture reads as an empty screen, exactly like the serial tmux_cmd
+    // fallback did.
+    let mut cap_texts: Vec<Option<String>> = vec![None; rows.len()];
+    const CAP_POOL: usize = 8;
+    for chunk in cap_jobs.chunks(CAP_POOL) {
+        let mut results: Vec<(usize, String)> = Vec::with_capacity(chunk.len());
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(chunk.len());
+            for (row_idx, pid) in chunk {
+                let pid = pid.clone();
+                handles.push(scope.spawn(move || {
+                    (
+                        *row_idx,
+                        tmux_cmd(&["capture-pane", "-p", "-t", &pid, "-S", "-5"])
+                            .unwrap_or_default(),
+                    )
+                }));
+            }
+            for h in handles {
+                if let Ok(r) = h.join() {
+                    results.push(r);
+                }
+            }
+        });
+        for (row_idx, text) in results {
+            cap_texts[row_idx] = Some(text);
+        }
+    }
+
+    // PERF-4 phase C, first half: every capture text through the busy /
+    // ask / done logic in row order. The CPU stuck check is the one part
+    // that needs a subprocess, so its candidates are collected here and
+    // judged from one batched ps sample below. The cap sample keeps its
+    // three-line form and its per-pane file, written as before.
+    let mut stuck_await: std::collections::HashMap<usize, String> = Default::default();
+    for (row_idx, f) in facts.iter().enumerate() {
+        if let Some(apid) = f.as_ref().and_then(|f| f.stuck_pid.as_ref()) {
+            stuck_await.insert(row_idx, apid.clone());
+        }
+    }
+    for (row_idx, _pid) in &cap_jobs {
+        let row = &rows[*row_idx];
+        let pid = &row[0];
+        let captured = std::mem::take(&mut cap_texts[*row_idx]).unwrap_or_default();
+        let fr = facts[*row_idx]
+            .as_mut()
+            .expect("phase A recorded every capture row");
+        let mut busy_tok = busy_sig(&captured);
+        if busy_tok.is_empty() {
+            // the vocabulary missed: the structural activity
+            // glyphs (⏺, a line-leading ·, with …) still read busy
+            busy_tok = busy_struct(&captured);
+        }
+        if !busy_tok.is_empty() {
+            // A spinner that is not moving is a remnant of a turn
+            // that already finished. The persistent per-pane
+            // sample — timestamp, busy token, and a fingerprint
+            // of the captured screen (the same file the bash half
+            // reads and writes) — decides without a re-sample
+            // sleep: the token rotating between refreshes, or the
+            // screen fingerprint changing, proves the pane is
+            // still working; an identical sample is a frozen
+            // remnant and falls through to done. A missing, stale
+            // or malformed sample (including the legacy two-line
+            // form) reads running provisionally: the fresh
+            // three-line sample lets the next refresh, at most
+            // two seconds away, decide — a frozen remnant clears
+            // there.
+            let cap_cf = cache_home().join("tmux-fzf").join("cap").join(pid);
+            // The bash half hashes the capture as its shell holds
+            // it — command substitution strips the trailing
+            // newlines — so the fingerprint hashes the same shape.
+            let cap_fp = cap_fingerprint(captured.trim_end_matches('\n'));
+            let mut frozen = false;
+            if let Ok(text) = std::fs::read_to_string(&cap_cf) {
+                let lines: Vec<&str> = text.lines().collect();
+                if lines.len() == 3 {
+                    if let Ok(ts) = lines[0].trim().parse::<u64>() {
+                        if tas_now.saturating_sub(ts) <= 30 {
+                            frozen = lines[1] == busy_tok
+                                && lines[2].trim() == cap_fp.to_string();
+                        }
+                    }
+                }
+            }
+            if !frozen {
+                // rotating, the screen still changing, or no
+                // usable sample to judge by: running
+                fr.state = "running".into();
+            }
+            if fr.state == "running" {
+                // A rotating spinner only means progress while
+                // the agent's process burns CPU: a hung tool
+                // call keeps the TUI animating over an idle tree.
+                // PERF-4: the check defers to the batched sample.
+                if std::env::var("TMUX_FZF_DBG_STUCK").is_ok() {
+                    eprintln!("DBG rust busy row={:?} apids={:?}", row[9], agent_pids);
+                }
+                if let Some(apid) = agent_pids.get(&row[9]) {
+                    stuck_await.insert(*row_idx, apid.clone());
+                }
+            }
+            // this refresh's token and screen fingerprint feed
+            // the next refresh's check
+            if let Some(parent) = cap_cf.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let cap_tmp = cap_cf.with_extension("tmp");
+            if std::fs::write(&cap_tmp, format!("{}\n{}\n{}\n", tas_now, busy_tok, cap_fp)).is_ok() {
+                let _ = std::fs::rename(&cap_tmp, &cap_cf);
+            }
+        } else if ASK_MARKS.iter().any(|m| captured.contains(m))
+            || ask_struct(&captured)
+        {
+            fr.state = "ask".into();
+        }
+        // no sign of a running turn: the turn is over (or the agent
+        // sits at its prompt); the tail below picks done or ready
+        if fr.state.is_empty() {
+            fr.state = "done".into();
+        }
+    }
+
+    // The batched CPU sample: one ps for every agent pid the deferred
+    // stuck checks may need — title-hint deferrals and capture-busy panes
+    // alike — children included from the process tree this snapshot
+    // already parsed. The per-agent `ps -o time=` spawns this replaces
+    // were one spawn per busy agent per refresh.
+    let stuck_dir = cache_home().join("tmux-fzf").join("stuck");
+    let cpu_batch: Option<std::collections::HashMap<String, i64>> = if stuck_await.is_empty() {
+        None
+    } else {
+        let mut pids: Vec<String> = Vec::new();
+        for apid in stuck_await.values() {
+            pids.push(apid.clone());
+            if let Some(kids) = ps.children.get(apid) {
+                pids.extend(kids.iter().cloned());
+            }
+        }
+        cpu_seconds_batch(&pids)
+    };
+
+    // PERF-4 phase C, second half: the deferred CPU verdicts and the
+    // finish/ack/snooze tail, in the original row order — every published
+    // block keeps its bytes.
+    for (row_idx, row) in rows.iter().enumerate() {
+        if row.len() < 10 {
+            continue;
+        }
+        let pid = &row[0];
+        let last_out = row.get(12).map(String::as_str).unwrap_or("").trim();
+        let sess = &row[2];
+        let f = match facts[row_idx].as_ref() {
+            Some(f) => f,
+            None => continue,
+        };
+        let mut state = f.state.clone();
+        let finish_ts = f.finish_ts;
+        let ack_evid = f.ack_evid;
+        // The deferred CPU stuck checks, in row order: the batched sample
+        // answers them exactly as the per-agent ps answered them. A failed
+        // batch drops the sample and reads alive, like the old path.
+        if let Some(apid) = stuck_await.get(&row_idx) {
+            let thr: u64 = std::env::var("TMUX_FZF_STUCK_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(600);
+            match &cpu_batch {
+                None => {
+                    let _ = std::fs::remove_file(stuck_dir.join(apid));
+                }
+                Some(map) => {
+                    let mut cur = map.get(apid).copied().unwrap_or(0);
+                    if let Some(kids) = ps.children.get(apid) {
+                        for k in kids {
+                            cur += map.get(k).copied().unwrap_or(0);
+                        }
+                    }
+                    if cpu_idle_judge(apid, thr, tas_now, cur, &stuck_dir) {
+                        state = "stuck".into();
+                    }
+                }
+            }
+        }
+        if f.agent_branch {
             // finished panes: done (✓) for done_secs after the finish, ready
             // afterwards; an active state clears a stale first-observation
             // marker
@@ -1952,16 +2113,6 @@ fn build_snapshot() -> io::Result<Snapshot> {
                         }
                     }
                 }
-            }
-        } else {
-            // Native process state: a pane with no agent whose foreground
-            // command is neither a shell nor empty is busy — ruby, ssh,
-            // nvim, top, less … — and shows the same spinner an agent runs
-            // on. A shell at its prompt stays stateless, as before. The
-            // nbusy list keeps these panes out of the agents contract.
-            if native_busy(pcmd) {
-                state = "running".into();
-                nbusy.push(pid.clone());
             }
         }
         // Per-session snooze (P0-6): a session inside its snooze window is
@@ -4602,21 +4753,24 @@ mod tests {
     }
 
     #[test]
-    fn cpu_idle_long_needs_two_samples_and_a_still_tree() {
-        // a sleeping child burns no CPU: the first call plants the sample,
-        // the second sees an unchanged cumulative time past the threshold
+    fn the_stuck_check_needs_two_samples_and_a_still_tree() {
+        // a sleeping child burns no CPU: the first judge plants the sample,
+        // the second sees an unchanged cumulative time past the threshold —
+        // judged from the batched ps sample the snapshot path feeds it
         let sleep = std::process::Command::new("sleep")
             .arg("30")
             .stdout(std::process::Stdio::null())
             .spawn()
             .expect("spawn sleep");
         let pid = sleep.id().to_string();
-        let kids: Vec<String> = Vec::new();
         // an own directory: XDG_CACHE_HOME is set_var'd by another test, and
         // unsafe set_var is not thread-safe against concurrent env reads
         let dir = std::env::temp_dir().join(format!("tmfzf-stuck-test.{}", std::process::id()));
-        assert!(!cpu_idle_long(&pid, 0, 1000, Some(&kids), &dir));
-        assert!(cpu_idle_long(&pid, 0, 1001, Some(&kids), &dir));
+        let pids = vec![pid.clone()];
+        let map = cpu_seconds_batch(&pids).expect("ps answers");
+        let cur = map.get(&pid).copied().unwrap_or(0);
+        assert!(!cpu_idle_judge(&pid, 0, 1000, cur, &dir));
+        assert!(cpu_idle_judge(&pid, 0, 1001, cur, &dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

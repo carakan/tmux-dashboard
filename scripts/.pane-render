@@ -345,28 +345,36 @@ ask_struct() {
     return 1
 }
 
-# cpu_seconds — cumulative CPU seconds of the listed pids, summed: ps prints
-# "mm:ss.cc" or "d-hh:mm:ss" per line and a day prefix folds into seconds
-cpu_seconds() {
-    command ps -o time= -p $* 2>/dev/null | awk '{
-        s = $0; d = 0
-        if (s ~ /^[0-9]+-/) { d = substr(s, 1, index(s, "-") - 1) + 0; s = substr(s, index(s, "-") + 1) }
-        n = split(s, a, ":")
-        t += (n == 3 ? a[1] * 3600 + a[2] * 60 + a[3] : n == 2 ? a[1] * 60 + a[2] : a[1])
-        t += d * 86400
-    } END { printf "%d\n", t }'
+# PERF-4: the batched CPU sample for the stuck check. The snapshot collects
+# every agent pid a deferred stuck check may need — title-hint deferrals and
+# capture-busy panes alike — and answers them all from one ps spawn, folded
+# into a "pid:raw-cputime" map; the agent's children ride the same batch from
+# the ps snapshot the refresh already took. A ps failure leaves the map empty
+# and every candidate sums to 0 — the answer the per-agent path gave when its
+# own ps failed (its awk printed 0 over no input).
+stuck_cpu_map=""
+stuck_kids_map=""
+
+# stuck_map_get <map> <key> — the value behind "key:", empty when absent
+stuck_map_get() {
+    local line
+    while IFS= read -r line; do
+        [[ "${line%%:*}" == "$2" ]] && { printf '%s' "${line#*:}"; return 0; }
+    done <<< "$1"
+    return 1
 }
 
-# cpu_idle_long <pid> <secs> — true while the agent's cumulative CPU time has
-# not moved for secs seconds. A rotating spinner only means progress while the
-# process behind it burns CPU: a hung tool call leaves the tree idle while the
-# TUI keeps animating. Two samples in a persistent cache decide it — the first
-# render plants one, every later render compares
-cpu_idle_long() {
-    local pid="$1" thr="$2" f cur prev pt
+# cpu_judge <pid> <secs> <cur> — the plant/compare half of the stuck check:
+# true while the agent's cumulative CPU time has not moved for secs seconds.
+# A rotating spinner only means progress while the process behind it burns
+# CPU: a hung tool call leaves the tree idle while the TUI keeps animating.
+# Two samples in a persistent cache decide it — the first render plants one,
+# every later render compares. PERF-4 split it out of cpu_idle_long so the
+# batched sample answers many panes from one spawn; the decision, the cache
+# file and its format are unchanged.
+cpu_judge() {
+    local pid="$1" thr="$2" cur="$3" f prev pt
     f="$stuck_dir/$pid"
-    cur=$(cpu_seconds "$pid" $(pgrep -P "$pid" 2>/dev/null | tr '\n' ' '))
-    [[ "$cur" =~ ^[0-9]+$ ]] || { rm -f "$f" 2>/dev/null; return 1; }
     if [[ -f "$f" ]]; then
         prev=$(<"$f")
         pt=${prev#*$'\t'}
@@ -390,6 +398,28 @@ cpu_idle_long() {
     fi
     printf '%s\t%s\n' "$cur" "$tas_now" > "$f" 2>/dev/null
     return 1
+}
+
+# stuck_cpu_total <apid> — the agent's own CPU plus its direct children's,
+# summed from the batched map: one float total, truncated once at the end —
+# the same shape as the per-agent ps it replaces
+stuck_cpu_total() {
+    local apid="$1" kids k v vals=""
+    v="$(stuck_map_get "$stuck_cpu_map" "$apid")"
+    [[ -n "$v" ]] && vals+=" $v"
+    kids="$(stuck_map_get "$stuck_kids_map" "$apid")"
+    for k in $kids; do
+        v="$(stuck_map_get "$stuck_cpu_map" "$k")"
+        [[ -n "$v" ]] && vals+=" $v"
+    done
+    [[ -n "$vals" ]] || { printf '0\n'; return 0; }
+    printf '%s\n' $vals | awk '{
+        s = $0; d = 0
+        if (s ~ /^[0-9]+-/) { d = substr(s, 1, index(s, "-") - 1) + 0; s = substr(s, index(s, "-") + 1) }
+        n = split(s, a, ":")
+        t += (n == 3 ? a[1] * 3600 + a[2] * 60 + a[3] : n == 2 ? a[1] * 60 + a[2] : a[1])
+        t += d * 86400
+    } END { printf "%d\n", t }'
 }
 
 # file_mtime <file> — the file's mtime in epoch seconds into _file_mtime.
@@ -978,8 +1008,8 @@ why_reset() {
     _why_win=""
 }
 
-# why_stuck_reset — clear the CPU-check facts cpu_idle_long writes. It runs
-# at the top of the requested pane's iteration: cpu_idle_long does not know
+# why_stuck_reset — clear the CPU-check facts cpu_judge writes. It runs
+# at the top of the requested pane's iteration: cpu_judge does not know
 # which pane asked, so a check for a different pane must not leak into this
 # pane's report.
 why_stuck_reset() {
@@ -1060,8 +1090,9 @@ compute_snapshot() {
     local tas_dir tas_now agent_re agent_roots gpath gnow gbr gdirty gcache gout gt fresh
     local cap_cf cap_prev cap_fp cap_prev_fp cap_trusted cap_age capl ci \
         git_cachedir git_all git_stale entry capline gtline busy_tok
-    local snooze_real
-    local -a capl gt
+    local snooze_real pidx cap_tmpdir cap_out jpid stuck_all stuck_cand
+    local -a capl gt pA_state pA_finish pA_ackevid pA_pubdetail pA_needs \
+        pA_stuckapid pA_agent cap_order cap_jobs
     if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ] && snapshot_rust; then
         return 0
     fi
@@ -1346,9 +1377,17 @@ compute_snapshot() {
     # why mode: clear the collected facts once — the per-pane hooks below
     # only fire for the requested pane
     [[ -n "$why_pane" ]] && why_reset
+    # PERF-4 two-phase state loop (the rust half's build_snapshot runs the
+    # same design): pass 1 runs every layer that precedes the capture and
+    # records the panes still unresolved; the captures of those panes run
+    # concurrently; pass 2 feeds the capture texts through the busy/ask
+    # logic; pass 3 runs the finish/ack/snooze tail in the original row
+    # order, so every published block keeps its bytes.
+    pidx=0
     while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout _ptitle; do
+        pidx=$((pidx + 1))
         [ -n "$pid" ] || continue
-        # why mode: a CPU-check fact from a different pane (cpu_idle_long
+        # why mode: a CPU-check fact from a different pane (cpu_judge
         # does not know which pane asked) must not leak into this report
         [[ "$pid" = "$why_pane" ]] && why_stuck_reset
         state=""
@@ -1543,125 +1582,257 @@ compute_snapshot() {
                         # process walk skips the CPU check — record it
                         [[ "$pid" = "$why_pane" && -z "$apid" ]] \
                             && { _why_stuck_verdict=skipped; _why_stuck_thr="${TMUX_FZF_STUCK_SECS:-600}"; }
-                        if [[ -n "$apid" ]] \
-                            && cpu_idle_long "$apid" "${TMUX_FZF_STUCK_SECS:-600}"; then
-                            state=stuck
-                        fi
+                        # PERF-4: the CPU stuck check defers to the batched
+                        # sample — one ps answers every deferred check, and
+                        # the tail pass applies the verdict before the state
+                        # is published
+                        [[ -n "$apid" ]] && pA_stuckapid[$pidx]="$apid"
                     fi
                     [[ -n "$state" && "$pid" = "$why_pane" ]] && _why_win=title
                 fi
                 if [[ -z "$state" ]]; then
-                    captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
-                    # why mode: the capture consultation and the pane's last
-                    # output are report facts
-                    [[ "$pid" = "$why_pane" ]] && {
-                        _why_cap_seen=1
-                        _why_cap_lastout="$_plastout"
-                        if [[ "$_plastout" =~ ^[0-9]+$ ]]; then
-                            _why_cap_lastout_age=$(( tas_now - _plastout ))
-                        else
-                            _why_cap_lastout_age=""
-                        fi
-                    }
-                    busy_tok=""
-                    if [[ "$captured" =~ $busy_re ]]; then
-                        busy_tok="${BASH_REMATCH[0]}"
-                    elif busy_struct "$captured"; then
-                        # the vocabulary missed: the structural activity
-                        # glyphs (⏺, a line-leading ·, with …) still read busy
-                        busy_tok="$_busy_struct"
-                    fi
-                    if [[ -n "$busy_tok" ]]; then
-                        [[ "$pid" = "$why_pane" ]] && { _why_win=capture; _why_cap_busy="$busy_tok"; }
-                        # A spinner that is not moving is a remnant of a turn
-                        # that already finished. A finished turn must read as
-                        # the finished icon, not the spinner.
-                        #
-                        # The persistent per-pane sample — timestamp, busy
-                        # token and a fingerprint of the captured screen —
-                        # decides without a re-sample sleep: the token
-                        # rotating between refreshes, or the screen
-                        # fingerprint changing, proves the pane is still
-                        # working; an identical sample is a frozen remnant
-                        # and falls through to done. A missing, stale or
-                        # malformed sample (including the legacy two-line
-                        # form) reads running provisionally: the fresh
-                        # three-line sample lets the next refresh, at most
-                        # two seconds away, decide — a frozen remnant clears
-                        # there.
-                        cap_cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap/$pid"
-                        cap_fp=$(cap_fingerprint "$captured")
-                        cap_prev=""; cap_prev_fp=""; cap_trusted=0; cap_age=0
-                        if [[ -f "$cap_cf" ]]; then
-                            capl=()
-                            while IFS= read -r capline; do capl+=("$capline"); done < "$cap_cf"
-                            if [ "${#capl[@]}" -eq 3 ] && [[ "${capl[0]}" =~ ^[0-9]+$ ]]; then
-                                cap_age=$(( tas_now - capl[0] ))
-                                (( cap_age < 0 )) && cap_age=0
-                                if (( cap_age <= 30 )); then
-                                    cap_prev="${capl[1]}"
-                                    cap_prev_fp="${capl[2]}"
-                                    cap_trusted=1
-                                fi
-                            fi
-                        fi
-                        if [ "$cap_trusted" -eq 1 ]; then
-                            # a usable sample judges the pane: a differing
-                            # token or a differing fingerprint proves the
-                            # pane is still working; an identical sample is
-                            # the frozen remnant
-                            if [[ "$busy_tok" != "$cap_prev" ]]; then
-                                state=running
-                                [[ "$pid" = "$why_pane" ]] \
-                                    && _why_cap_resample="rotated: sample ${cap_age}s old"
-                            elif [[ "$cap_fp" != "$cap_prev_fp" ]]; then
-                                state=running
-                                [[ "$pid" = "$why_pane" ]] \
-                                    && _why_cap_resample="screen-changed: sample ${cap_age}s old"
-                            else
-                                [[ "$pid" = "$why_pane" ]] \
-                                    && _why_cap_resample="frozen: sample ${cap_age}s old"
-                            fi
-                        else
-                            # no usable sample: running provisionally, and
-                            # the fresh sample below lets the next refresh
-                            # decide
-                            state=running
-                            [[ "$pid" = "$why_pane" ]] \
-                                && _why_cap_resample="provisional: no usable sample"
-                        fi
-                        if [[ "$state" == running ]]; then
-                            # A rotating spinner only means progress while the
-                            # agent's process burns CPU: a hung tool call keeps
-                            # the TUI animating over an idle tree
-                            apid="${agent_pid_of[${_proot}]:-}"
-                            [[ -n "${TMUX_FZF_DBG_STUCK:-}" ]] \
-                                && printf 'DBG %s apid=%s thr=%s\n' "$_proot" "$apid" "${TMUX_FZF_STUCK_SECS:-600}" >&2
-                            # why mode: a running pane with no agent pid in
-                            # the process walk skips the CPU check — record it
-                            [[ "$pid" = "$why_pane" && -z "$apid" ]] \
-                                && { _why_stuck_verdict=skipped; _why_stuck_thr="${TMUX_FZF_STUCK_SECS:-600}"; }
-                            if [[ -n "$apid" ]] \
-                                && cpu_idle_long "$apid" "${TMUX_FZF_STUCK_SECS:-600}"; then
-                                state=stuck
-                            fi
-                        fi
-                        # this refresh's token and screen fingerprint feed
-                        # the next refresh's check
-                        mkdir -p "${cap_cf%/*}" 2>/dev/null
-                        printf '%s\n%s\n%s\n' "$tas_now" "$busy_tok" "$cap_fp" \
-                            > "$cap_cf.tmp" 2>/dev/null \
-                            && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
-                    elif [[ "$captured" =~ $ask_re ]] || ask_struct "$captured"; then
-                        state=ask
-                        [[ "$pid" = "$why_pane" ]] && { _why_cap_ask=yes; _why_win=capture; }
+                    # PERF-4 phase A ends at the capture boundary: the pane
+                    # joins the concurrent capture pool, and its busy/ask
+                    # logic plus the finish/ack/snooze tail wait for the
+                    # later passes in the original row order.
+                    pA_needs[$pidx]=1
+                    pA_state[$pidx]=""
+                    pA_finish[$pidx]=""
+                    pA_ackevid[$pidx]=""
+                    pA_pubdetail[$pidx]=""
+                    pA_agent[$pidx]=1
+                    cap_order+=("$pid")
+                    continue
+                fi
+            fi
+            # The agent branch settled on a state before the capture
+            # boundary; the tail pass runs this pane in row order.
+            pA_state[$pidx]="$state"
+            pA_finish[$pidx]="$finish_lo"
+            pA_ackevid[$pidx]="$ack_evid"
+            pA_pubdetail[$pidx]="$pub_detail"
+            pA_agent[$pidx]=1
+            continue
+        else
+            # Native process state: a pane with no agent whose foreground
+            # command is neither a shell nor empty is busy — ruby, ssh, nvim,
+            # top, less … — and shows the same spinner an agent runs on. A
+            # shell sitting at its prompt stays stateless, as before. The
+            # nbusy list keeps these panes out of the agents contract, which
+            # stays agent-only.
+            nb="$pcmd"
+            nb="${nb#-}"
+            nb="${nb##*/}"
+            if [[ -n "$nb" && "$nb" == *[A-Z]* ]]; then
+                nb="$(printf '%s' "$nb" | tr 'A-Z' 'a-z')"
+            fi
+            case "$nb" in
+                "" | zsh | bash | sh | dash | fish | ksh | mksh | csh | tcsh | nu | elvish | xonsh)
+                    : ;;
+                *)
+                    state=running
+                    nbusy+=" ${pid}"
+                    ;;
+            esac
+            pA_state[$pidx]="$state"
+            pA_finish[$pidx]=""
+            pA_ackevid[$pidx]=""
+            pA_pubdetail[$pidx]=""
+            pA_agent[$pidx]=0
+            continue
+        fi
+        # Dead panes carry their state straight from tmux's dead flag.
+        pA_state[$pidx]="$state"
+        pA_finish[$pidx]=""
+        pA_ackevid[$pidx]=""
+        pA_pubdetail[$pidx]=""
+        pA_agent[$pidx]=0
+        continue
+    done <<< "$panes_raw"
+
+    # PERF-4 phase B: the captures of every unresolved pane run concurrently,
+    # one bounded batch at a time (bash 3.2 has no wait -n, so a slot loop
+    # reaps the oldest job before launching the next). Each capture writes
+    # its screen to a temp file; a failed capture leaves no file and the
+    # analysis pass reads it as an empty screen, exactly like a failed tmux
+    # call did.
+    cap_tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-fzf-cap.XXXXXX")"
+    if [ "${#cap_order[@]}" -gt 0 ]; then
+        cap_jobs=()
+        for pid in "${cap_order[@]}"; do
+            if [ "${#cap_jobs[@]}" -ge 8 ]; then
+                wait "${cap_jobs[0]}" 2>/dev/null
+                cap_jobs=("${cap_jobs[@]:1}")
+            fi
+            (
+                cap_out=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                printf '%s' "$cap_out" > "$cap_tmpdir/$pid"
+            ) &
+            cap_jobs+=("$!")
+        done
+        for jpid in "${cap_jobs[@]}"; do
+            wait "$jpid" 2>/dev/null
+        done
+    fi
+
+    # Pass 2: the busy/ask/done analysis of every captured pane, verbatim —
+    # only the text now comes from the temp files instead of a fresh spawn.
+    pidx=0
+    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout _ptitle; do
+        pidx=$((pidx + 1))
+        [ -n "$pid" ] || continue
+        [ "${pA_needs[$pidx]:-}" = "1" ] || continue
+        # the state variable is shared across the passes: each analyzed pane
+        # starts blank, or it inherits the previous pane's verdict
+        state=""
+        captured=""
+        [ -f "$cap_tmpdir/$pid" ] && captured="$(< "$cap_tmpdir/$pid")"
+        # why mode: the capture consultation and the pane's last output are
+        # report facts
+        [[ "$pid" = "$why_pane" ]] && {
+            _why_cap_seen=1
+            _why_cap_lastout="$_plastout"
+            if [[ "$_plastout" =~ ^[0-9]+$ ]]; then
+                _why_cap_lastout_age=$(( tas_now - _plastout ))
+            else
+                _why_cap_lastout_age=""
+            fi
+        }
+        busy_tok=""
+        if [[ "$captured" =~ $busy_re ]]; then
+            busy_tok="${BASH_REMATCH[0]}"
+        elif busy_struct "$captured"; then
+            # the vocabulary missed: the structural activity glyphs (⏺, a
+            # line-leading ·, with …) still read busy
+            busy_tok="$_busy_struct"
+        fi
+        if [[ -n "$busy_tok" ]]; then
+            [[ "$pid" = "$why_pane" ]] && { _why_win=capture; _why_cap_busy="$busy_tok"; }
+            # A spinner that is not moving is a remnant of a turn that
+            # already finished. A finished turn must read as the finished
+            # icon, not the spinner.
+            #
+            # The persistent per-pane sample — timestamp, busy token and a
+            # fingerprint of the captured screen — decides without a
+            # re-sample sleep: the token rotating between refreshes, or the
+            # screen fingerprint changing, proves the pane is still working;
+            # an identical sample is a frozen remnant and falls through to
+            # done. A missing, stale or malformed sample (including the
+            # legacy two-line form) reads running provisionally: the fresh
+            # three-line sample lets the next refresh, at most two seconds
+            # away, decide — a frozen remnant clears there.
+            cap_cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap/$pid"
+            cap_fp=$(cap_fingerprint "$captured")
+            cap_prev=""; cap_prev_fp=""; cap_trusted=0; cap_age=0
+            if [[ -f "$cap_cf" ]]; then
+                capl=()
+                while IFS= read -r capline; do capl+=("$capline"); done < "$cap_cf"
+                if [ "${#capl[@]}" -eq 3 ] && [[ "${capl[0]}" =~ ^[0-9]+$ ]]; then
+                    cap_age=$(( tas_now - capl[0] ))
+                    (( cap_age < 0 )) && cap_age=0
+                    if (( cap_age <= 30 )); then
+                        cap_prev="${capl[1]}"
+                        cap_prev_fp="${capl[2]}"
+                        cap_trusted=1
                     fi
                 fi
-                # No sign of a running turn: the turn is over (or the agent is
-                # at its prompt). finish_state below decides between done (✓,
-                # inside the TMUX_FZF_DONE_SECS window) and ready (󰺃).
-                [[ -n "$state" ]] || state=done
             fi
+            if [ "$cap_trusted" -eq 1 ]; then
+                # a usable sample judges the pane: a differing token or a
+                # differing fingerprint proves the pane is still working; an
+                # identical sample is the frozen remnant
+                if [[ "$busy_tok" != "$cap_prev" ]]; then
+                    state=running
+                    [[ "$pid" = "$why_pane" ]] \
+                        && _why_cap_resample="rotated: sample ${cap_age}s old"
+                elif [[ "$cap_fp" != "$cap_prev_fp" ]]; then
+                    state=running
+                    [[ "$pid" = "$why_pane" ]] \
+                        && _why_cap_resample="screen-changed: sample ${cap_age}s old"
+                else
+                    [[ "$pid" = "$why_pane" ]] \
+                        && _why_cap_resample="frozen: sample ${cap_age}s old"
+                fi
+            else
+                # no usable sample: running provisionally, and the fresh
+                # sample below lets the next refresh decide
+                state=running
+                [[ "$pid" = "$why_pane" ]] \
+                    && _why_cap_resample="provisional: no usable sample"
+            fi
+            if [[ "$state" == running ]]; then
+                # A rotating spinner only means progress while the agent's
+                # process burns CPU: a hung tool call keeps the TUI animating
+                # over an idle tree
+                apid="${agent_pid_of[${_proot}]:-}"
+                [[ -n "${TMUX_FZF_DBG_STUCK:-}" ]] \
+                    && printf 'DBG %s apid=%s thr=%s\n' "$_proot" "$apid" "${TMUX_FZF_STUCK_SECS:-600}" >&2
+                # why mode: a running pane with no agent pid in the process
+                # walk skips the CPU check — record it
+                [[ "$pid" = "$why_pane" && -z "$apid" ]] \
+                    && { _why_stuck_verdict=skipped; _why_stuck_thr="${TMUX_FZF_STUCK_SECS:-600}"; }
+                # PERF-4: the CPU stuck check defers to the batched sample —
+                # the tail pass answers it from one ps spawn
+                [[ -n "$apid" ]] && pA_stuckapid[$pidx]="$apid"
+            fi
+            # this refresh's token and screen fingerprint feed the next
+            # refresh's check
+            mkdir -p "${cap_cf%/*}" 2>/dev/null
+            printf '%s\n%s\n%s\n' "$tas_now" "$busy_tok" "$cap_fp" \
+                > "$cap_cf.tmp" 2>/dev/null \
+                && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
+        elif [[ "$captured" =~ $ask_re ]] || ask_struct "$captured"; then
+            state=ask
+            [[ "$pid" = "$why_pane" ]] && { _why_cap_ask=yes; _why_win=capture; }
+        fi
+        # No sign of a running turn: the turn is over (or the agent is at its
+        # prompt). The tail pass's finish_state decides between done (✓,
+        # inside the TMUX_FZF_DONE_SECS window) and ready (󰺃).
+        [[ -n "$state" ]] || state=done
+        pA_state[$pidx]="$state"
+    done <<< "$panes_raw"
+
+    # PERF-4: the batched CPU sample answers every deferred stuck check from
+    # one ps spawn. The children ride the ps snapshot this refresh already
+    # took — the same process tree the per-agent pgrep -P read, one refresh
+    # moment earlier. A ps failure leaves the map empty and every candidate
+    # sums to 0, the answer the per-agent path gave when its ps failed.
+    stuck_kids_map=""
+    stuck_cpu_map=""
+    if [ -n "$ps_tmp" ] && [ -s "$ps_tmp" ]; then
+        stuck_kids_map="$(awk '{ ch[$2] = ch[$2] " " $1 } END { for (p in ch) printf "%s:%s\n", p, ch[p] }' "$ps_tmp" 2>/dev/null)"
+    fi
+    stuck_all=""
+    for stuck_cand in "${!pA_stuckapid[@]}"; do
+        [ -n "${pA_stuckapid[$stuck_cand]}" ] || continue
+        stuck_all+=" ${pA_stuckapid[$stuck_cand]}$(stuck_map_get "$stuck_kids_map" "${pA_stuckapid[$stuck_cand]}")"
+    done
+    if [ -n "${stuck_all// /}" ]; then
+        # the unquoted expansion is the pid list ps wants, one argument each
+        stuck_cpu_map="$(command ps -o pid= -o time= -p ${stuck_all} 2>/dev/null | awk '{ print $1 ":" $2 }')"
+    fi
+
+    # Pass 3 — the tail, in the original row order: the deferred CPU verdicts
+    # and the finish/ack/snooze logic, so every published block keeps its
+    # bytes.
+    pidx=0
+    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot _pparent _porch _plastout _ptitle; do
+        pidx=$((pidx + 1))
+        [ -n "$pid" ] || continue
+        # the pass-1 facts; a captured pane's state was finalised by pass 2
+        state="${pA_state[$pidx]:-}"
+        finish_lo="${pA_finish[$pidx]:-}"
+        ack_evid="${pA_ackevid[$pidx]:-}"
+        pub_detail="${pA_pubdetail[$pidx]:-}"
+        # The deferred CPU stuck check, in row order: the batched sample
+        # answers it exactly as the per-agent ps + pgrep did.
+        apid="${pA_stuckapid[$pidx]:-}"
+        if [[ -n "$apid" ]] && [[ "$state" == "running" ]]; then
+            if cpu_judge "$apid" "${TMUX_FZF_STUCK_SECS:-600}" "$(stuck_cpu_total "$apid")"; then
+                state=stuck
+            fi
+        fi
+        if [[ "${pA_agent[$pidx]:-}" == "1" ]]; then
             # finished panes: the done glyph (✓) for done_secs after the
             # finish, then ready. The finish instant is the sidecar file's
             # mtime (an exact hook report), else tmux's pane_last_output_time,
@@ -1709,27 +1880,6 @@ compute_snapshot() {
                     fi
                 fi
             fi
-        else
-            # Native process state: a pane with no agent whose foreground
-            # command is neither a shell nor empty is busy — ruby, ssh, nvim,
-            # top, less … — and shows the same spinner an agent runs on. A
-            # shell sitting at its prompt stays stateless, as before. The
-            # nbusy list keeps these panes out of the agents contract, which
-            # stays agent-only.
-            nb="$pcmd"
-            nb="${nb#-}"
-            nb="${nb##*/}"
-            if [[ -n "$nb" && "$nb" == *[A-Z]* ]]; then
-                nb="$(printf '%s' "$nb" | tr 'A-Z' 'a-z')"
-            fi
-            case "$nb" in
-                "" | zsh | bash | sh | dash | fish | ksh | mksh | csh | tcsh | nu | elvish | xonsh)
-                    : ;;
-                *)
-                    state=running
-                    nbusy+=" ${pid}"
-                    ;;
-            esac
         fi
         # Per-session snooze (P0-6): a session inside its snooze window is
         # muted — every pane that carries a state (agent or native busy)
@@ -1888,6 +2038,7 @@ compute_snapshot() {
             } > "$why_trace_file"
         fi
     done <<< "$panes_raw"
+    rm -rf "$cap_tmpdir" 2>/dev/null
     export pane_details nbusy snooze_pids pane_statuses_real
 
     # Git context per pane directory for the row badge — one cached
