@@ -223,9 +223,39 @@ a newer event arrives (progress bar / ask missing on a very long session);
 the fallback full parse on `!saw_asst` covers pathological files. Keep the
 window configurable and document it.
 
-## PERF-4 — snapshot subprocess budget — **OPEN** (qwen4 worker running)
+## PERF-4 — snapshot subprocess budget — **DONE (`09ad8c4`, merged `e03ea37`)**
 
 Goal: remove serial per-pane `capture-pane` spawns; trim avoidable spawns.
+
+What landed:
+- Rust (`rust/tmfzf-board/src/main.rs`): `build_snapshot` is a two-phase loop
+  — phase A runs every pre-capture layer (decision, transcript adapter,
+  fresh sidecar, title hint, native-process check) into per-row facts and
+  collects the unresolved capture jobs; phase B captures them concurrently
+  (`thread::scope`, `CAP_POOL = 8`, chunked); phase C feeds the capture
+  texts through the busy/ask logic in row order, collects the deferred CPU
+  stuck checks, answers all of them from one `ps -o pid= -o time= -p …`
+  batch (`cpu_seconds_batch` + `cpu_idle_judge` replace `cpu_seconds` +
+  `cpu_idle_long`), then runs the finish/ack/snooze tail in row order.
+- Bash twin (`scripts/.pane-render`): `compute_snapshot` restructured into
+  the same three passes — pass 1 pre-capture layers; phase B slot-bounded
+  background captures writing per-pane temp files; pass 2 capture analysis
+  with the batched CPU map (`stuck_map_get`/`stuck_cpu_total`/`cpu_judge`);
+  pass 3 the tail in the original row order.
+- Tests: `perf.t.sh` section 3 asserts capture overlap in both halves
+  (≥3 captures, each agent pane exactly once, ≥2 concurrent pairs, the
+  STATUS block keeps row order; 40 → 52 checks); ps stubs in `test/lib.sh`
+  and ack/omp-adapter/why learn the batched `-o pid= -o time= -p` form;
+  fixed a pre-existing second-boundary flake in "the stale sample is
+  refreshed" (post-hoc `date` → pre-captured clock).
+- Measured (best-of-3, stub tmux/ps): rust snapshot warm 26–28 ms → 14 ms;
+  rust multi-ambiguous (6 agent panes) 641–645 ms → **120 ms** (5.4×); bash
+  refresh (rust snapshot) 672–685 ms → 174 ms; bash refresh (bash loop)
+  624–825 ms → 265 ms.
+- Left alone, with reasons: the separate current-pane `display-message`
+  probe (`#{pane_active}` is per-window and a custom `TMUX_FZF_PANE_FORMAT`
+  may not carry the marker); Rust quota `date` spawns (on the `quota`
+  subcommand, not the snapshot path); the `{last}` probe.
 
 Files/lines:
 - Rust: state loop `main.rs:1425-1992`; capture at `:1815` (and `:1860`

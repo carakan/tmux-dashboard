@@ -84,11 +84,17 @@ Detailed specs, file:line anchors, tests and acceptance criteria live in
   streamed full parse. Rust cold snapshot 0.18–0.23 s → 0.043–0.050 s; bash
   cold refresh 0.45–0.57 s → 0.23 s. `omp-adapter.t.sh` 47 checks, full
   suite 46/46.
-- **PERF-4 — Snapshot subprocess budget.** (status: open)
-  Parallelize per-pane `capture-pane` (bounded concurrency) in both halves,
-  and drop avoidable spawns (`date` in Rust, duplicate tmux calls); keep the
-  git badge parallel spawn. Add a micro-benchmark/regression guard for a
-  warm snapshot (< 150 ms target) if the test harness can host it.
+- **PERF-4 — Snapshot subprocess budget. DONE (`09ad8c4`, merged `e03ea37`).**
+  Both halves run the state loop in two phases: pre-capture layers, then a
+  bounded concurrent `capture-pane` pool (Rust `thread::scope`, 8 at a
+  time; bash slot-bounded subshells), then the busy/ask/done/stuck analysis
+  in the original row order with one batched `ps` CPU sample for every
+  deferred stuck check. Rust warm snapshot 26–28 ms → 14 ms; six ambiguous
+  agent panes 641–645 ms → 120 ms (~5.4×); bash refresh 672–685 ms → 174 ms
+  (rust snapshot) / 265 ms (bash loop). `perf.t.sh` 52 checks (overlap
+  proven in both halves), rust parity 13, full suite 46/46. The current-pane
+  probe, quota `date` spawns and `{last}` probe were left alone with reasons
+  in PERF-TASKS.md.
 
 ## Not render latency (stays open in FUTURE-WORK)
 
