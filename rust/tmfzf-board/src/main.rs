@@ -934,6 +934,7 @@ fn feed_complete_lines(st: &mut DeriveState, chunk: &str) -> usize {
 /// The accumulated state rides out beside the pair (and the consumed byte
 /// offset) so the caller can memo it for the incremental path; the pair alone
 /// is the adapter's signal.
+#[cfg(test)]
 fn omp_derive_consumed(text: &str) -> Option<(DeriveState, (String, String), usize)> {
     let mut st = DeriveState::new();
     let consumed = feed_complete_lines(&mut st, text);
@@ -943,6 +944,128 @@ fn omp_derive_consumed(text: &str) -> Option<(DeriveState, (String, String), usi
 #[cfg(test)]
 fn omp_derive(text: &str) -> Option<(DeriveState, (String, String))> {
     omp_derive_consumed(text).map(|(st, pair, _)| (st, pair))
+}
+
+/// The default tail window for a cold transcript parse (PERF-3): 3 MiB.
+/// The adapter reads only the last signals — the last assistant stop, the
+/// last question, the newest todo result — and those live in the last
+/// turns, far below this. An older signal stays invisible until a newer
+/// event arrives, and the full-parse fallback inside `omp_derive_tail_at`
+/// covers a file whose signal lies entirely outside the window. Override
+/// with `TMUX_FZF_TRANSCRIPT_TAIL_BYTES`.
+const TRANSCRIPT_TAIL_DEFAULT: u64 = 3 * 1024 * 1024;
+
+/// The tail window in bytes: `TMUX_FZF_TRANSCRIPT_TAIL_BYTES` when it is a
+/// positive integer, the default otherwise.
+fn transcript_tail_bytes() -> u64 {
+    std::env::var("TMUX_FZF_TRANSCRIPT_TAIL_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(TRANSCRIPT_TAIL_DEFAULT)
+}
+
+/// The bounded cold parse (PERF-3): a memo miss or a rewritten transcript no
+/// longer reads the whole 50-200 MB file. Seek to
+/// `size - tail_bytes`, read the window, and — unless the byte before the
+/// window is a newline (the window then starts at a line boundary) — drop
+/// the partial first line, whose head lies before the window; feed the
+/// complete lines through the same state machine the full parse uses.
+///
+/// The returned offsets are absolute file offsets, so the v4 incremental
+/// memo resumes at the file end on the next append:
+///
+/// ```text
+/// memo_off  = window_start + dropped_prefix + bytes_of_complete_lines_fed
+///           = the file offset of the last complete line parsed
+/// memo_size = window_start + window_bytes_read
+///           = the file size, unless the file grew between the stat and the
+///             read (a torn tail then rides in memo_size unconsumed, exactly
+///             as the incremental path stores it)
+/// ```
+///
+/// When the window carries no assistant signal and did not start at 0, the
+/// signal may be older than the window: stream the whole file through a
+/// BufReader instead — memory stays bounded, odd files stay correct — and
+/// report the full parse's offsets.
+fn omp_derive_tail_at(
+    path: &Path,
+    tail_bytes: u64,
+) -> Option<(DeriveState, (String, String), u64, u64)> {
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let base = size.saturating_sub(tail_bytes);
+    // A newline right before the window means the window starts at a line
+    // boundary and its first line is complete. Otherwise the first line is
+    // partial — its head is lost before the window — so drop it through the
+    // first newline.
+    let aligned = base == 0 || {
+        let mut b = [0u8; 1];
+        f.seek(SeekFrom::Start(base - 1)).ok()?;
+        matches!(f.read(&mut b), Ok(1) if b[0] == b'\n')
+    };
+    f.seek(SeekFrom::Start(base)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let (chunk, dropped): (&[u8], usize) = if aligned || buf.is_empty() {
+        (&buf, 0)
+    } else {
+        match buf.iter().position(|&c| c == b'\n') {
+            Some(p) => (&buf[p + 1..], p + 1),
+            // the whole window is one partial line: nothing complete to feed
+            None => (&[], buf.len()),
+        }
+    };
+    let mut st = DeriveState::new();
+    if let Ok(text) = std::str::from_utf8(chunk) {
+        let consumed = feed_complete_lines(&mut st, text);
+        if let Some(pair) = st.finalize() {
+            return Some((
+                st,
+                pair,
+                base + dropped as u64 + consumed as u64,
+                base + buf.len() as u64,
+            ));
+        }
+    }
+    if base == 0 {
+        // the window was the whole file: no assistant signal, period
+        return None;
+    }
+    // No signal inside the window and the window is not the file start: the
+    // signal may be older than the window — stream the whole file so an odd
+    // file still derives.
+    let mut g = std::fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(&mut g);
+    let mut st = DeriveState::new();
+    let mut consumed = 0u64;
+    let mut trailing = 0u64;
+    loop {
+        let mut line = Vec::new();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        if line.ends_with(b"\n") {
+            consumed += line.len() as u64;
+            let l = line.strip_suffix(b"\n").unwrap_or(&line);
+            st.feed_line(std::str::from_utf8(l).ok()?);
+        } else {
+            // a torn tail stays unconsumed, as in feed_complete_lines
+            trailing = line.len() as u64;
+        }
+    }
+    st
+        .finalize()
+        .map(|pair| (st, pair, consumed, consumed + trailing))
+}
+
+/// The cold parse with the configured window: `omp_derive_tail_at` at
+/// `transcript_tail_bytes()`.
+fn omp_derive_tail(path: &Path) -> Option<(DeriveState, (String, String), u64, u64)> {
+    omp_derive_tail_at(path, transcript_tail_bytes())
 }
 
 fn base_name(s: &str) -> &str {
@@ -1661,13 +1784,17 @@ fn build_snapshot() -> io::Result<Snapshot> {
                             }
                         }
                         if derived.is_none() {
-                            if let Ok(text) = std::fs::read_to_string(&tr) {
-                                if let Some((st, pair, consumed)) = omp_derive_consumed(&text) {
-                                    derived = Some(pair);
-                                    memo_off = consumed as u64;
-                                    memo_size = text.len() as u64;
-                                    memo_state = Some(st);
-                                }
+                            // The cold parse (PERF-3) reads a bounded tail
+                            // instead of the whole file: a memo miss or a
+                            // rewritten transcript no longer reads 50-200 MB.
+                            // The stored offsets are absolute file offsets,
+                            // so the incremental path above resumes an append
+                            // at the file end exactly as before.
+                            if let Some((st, pair, off, sz)) = omp_derive_tail(&tr) {
+                                derived = Some(pair);
+                                memo_off = off;
+                                memo_size = sz;
+                                memo_state = Some(st);
                             }
                         }
                         if derived.is_some() {
@@ -4875,6 +5002,92 @@ mod tests {
         let c4 = feed_complete_lines(&mut st4, &full[c3..]);
         assert_eq!(c3 + c4, full.len());
         assert_eq!(st4.finalize(), Some(pair_full));
+    }
+
+    #[test]
+    fn tail_parse_derives_the_same_pair_when_the_signal_is_recent() {
+        // PERF-3: early noise larger than the window with the signal at the
+        // end — the bounded tail parse derives the same pair as the full
+        // parse, and the stored offsets are absolute file offsets: an append
+        // after it resumes at the file end and matches the full parse.
+        let dir = std::env::temp_dir().join(format!("tmfzf-tail-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.jsonl");
+        let mut noise = String::new();
+        for i in 0..4000 {
+            // ~100 bytes a line: ~400 KB of early noise, far past the window
+            noise.push_str(&format!(
+                "{{\"type\":\"event\",\"seq\":{i},\"pad\":\"{}\"}}\n",
+                "x".repeat(72)
+            ));
+        }
+        let signal = "{\"type\":\"message\",\"id\":\"m9\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"All tests pass.\"}]}}\n";
+        let full_text = format!("{noise}{signal}");
+        std::fs::write(&path, &full_text).unwrap();
+        let full = derive(&full_text).expect("full parse derives");
+        assert_eq!(full, ("done".to_string(), "All tests pass.".to_string()));
+        let (st, pair, off, sz) =
+            omp_derive_tail_at(&path, 64 * 1024).expect("tail parse derives");
+        assert_eq!(pair, full, "the tail parse matches the full parse");
+        assert_eq!(sz, full_text.len() as u64, "memo size is the file size");
+        // the offsets are absolute: a complete file parses through its last
+        // byte, so the next append resumes exactly at the file end
+        assert_eq!(off, sz);
+        assert_eq!(&full_text[off as usize..], "");
+        // an append after the tail parse: resume the memoed state at the
+        // stored offset and feed the new bytes — same pair as the full parse
+        // of the extended file
+        let append = "{\"type\":\"message\",\"id\":\"m10\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"now push\"}]}}\n";
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(append.as_bytes()).unwrap();
+        }
+        let mut f = std::fs::File::open(&path).unwrap();
+        use std::io::{Read, Seek};
+        f.seek(std::io::SeekFrom::Start(off)).unwrap();
+        let mut buf = String::new();
+        f.read_to_string(&mut buf).unwrap();
+        assert_eq!(buf, append, "the stored offset resumes at the file end");
+        let mut nst = DeriveState::from_memo(&st.to_memo()).unwrap();
+        feed_complete_lines(&mut nst, &buf);
+        let extended = format!("{full_text}{append}");
+        assert_eq!(nst.finalize(), derive(&extended));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_parse_falls_back_when_the_signal_is_older_than_the_window() {
+        // PERF-3: the only assistant message sits at the very start of a
+        // file larger than the window — the window carries no signal, and
+        // the full-parse fallback still derives the pair, with the full
+        // parse's offsets.
+        let dir = std::env::temp_dir().join(format!("tmfzf-tail2-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.jsonl");
+        let signal = "{\"type\":\"message\",\"id\":\"m1\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"early done\"}]}}\n";
+        let mut noise = String::new();
+        for i in 0..4000 {
+            noise.push_str(&format!(
+                "{{\"type\":\"event\",\"seq\":{i},\"pad\":\"{}\"}}\n",
+                "x".repeat(72)
+            ));
+        }
+        let full_text = format!("{signal}{noise}");
+        std::fs::write(&path, &full_text).unwrap();
+        let full = derive(&full_text).expect("full parse derives");
+        assert_eq!(full, ("done".to_string(), "early done".to_string()));
+        let (_, pair, off, sz) =
+            omp_derive_tail_at(&path, 64 * 1024).expect("the fallback derives");
+        assert_eq!(pair, full, "the fallback derives the older signal");
+        // the fallback reports the full parse's offsets: consumed through
+        // the last complete line, sized to the file
+        assert_eq!(off, full_text.len() as u64);
+        assert_eq!(sz, full_text.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

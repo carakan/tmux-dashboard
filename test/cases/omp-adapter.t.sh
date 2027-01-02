@@ -318,4 +318,53 @@ JSONL
     unset STUB_PANE_PATH_4
 fi
 
+# --- PERF-3: the cold parse reads a bounded tail -----------------------------
+# A large synthetic transcript: filler lines push the signal around, and a
+# small TMUX_FZF_TRANSCRIPT_TAIL_BYTES still derives the same state and
+# detail — on both halves. With the signal at the end, the tail window
+# carries it; with the signal older than the window, the full-parse fallback
+# keeps the derivation correct.
+filler_lines() { # filler_lines <count> — signal-free session events
+    local i
+    for (( i = 0; i < "$1"; i++ )); do
+        printf '{"type":"session","version":3,"id":"t1","seq":%s,"pad":"%s"}\n' \
+            "$i" "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+    done
+}
+signal_line() { # signal_line <id> <text> — one finished assistant turn
+    printf '{"type":"message","id":"%s","timestamp":"2026-12-28T10:00:01.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"%s"}]}}\n' \
+        "$1" "$2"
+}
+rm -f "$XDG_CACHE_HOME/tmux-fzf/omp/%4" "$TAS/panes/ops_%4.status"
+mkdir -p "$OMPDIR"
+export TMUX_FZF_TRANSCRIPT_TAIL_BYTES=2048
+# the signal at the end, the filler before it: the tail window carries it
+{ filler_lines 400; signal_line z1 "tail derived"; } > "$T"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "a bounded tail still reads the signal at the end (bash half)" "omp $DONE" "$line"
+assert_eq "the tail parse publishes the pair (bash half)" \
+    "done${sep}tail derived" "$(sidecar4)"
+rm -f "$XDG_CACHE_HOME/tmux-fzf/omp/%4" "$TAS/panes/ops_%4.status"
+out="$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "a bounded tail still reads the signal at the end (rust half)" "omp $DONE" "$line"
+assert_eq "the tail parse publishes the pair (rust half)" \
+    "done${sep}tail derived" "$(sidecar4)"
+# the signal older than the window: only the full-parse fallback finds it
+{ signal_line z2 "fallback derived"; filler_lines 400; } > "$T"
+rm -f "$XDG_CACHE_HOME/tmux-fzf/omp/%4" "$TAS/panes/ops_%4.status"
+out="$("$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the signal older than the window falls back to a full parse (rust half)" "omp $DONE" "$line"
+assert_eq "the fallback publishes the older pair (rust half)" \
+    "done${sep}fallback derived" "$(sidecar4)"
+rm -f "$XDG_CACHE_HOME/tmux-fzf/omp/%4" "$TAS/panes/ops_%4.status"
+out="$(TMUX_FZF_NO_RUST=1 "$REPO_ROOT/scripts/.pane-render" refresh 2>/dev/null || true)"
+line=$(line_of "$out" 'ops:0.0')
+assert_contains "the signal older than the window falls back to a full parse (bash half)" "omp $DONE" "$line"
+assert_eq "the fallback publishes the older pair (bash half)" \
+    "done${sep}fallback derived" "$(sidecar4)"
+unset TMUX_FZF_TRANSCRIPT_TAIL_BYTES
+
 finish "omp-adapter.t.sh"

@@ -488,16 +488,19 @@ omp_transcript() { # omp_transcript <path>
     printf '%s\n' "$newest"
 }
 
-# omp_derive <jsonl> — one pass over the transcript, the last signal wins:
-# the last assistant stopReason, the last ask call and whether a tool result
-# answered it, the in_progress task of the newest todo result and the plan
-# progress its phases count, the last tool call name and intent, and the
-# last assistant text. Prints "state<US>detail", or nothing when the
-# transcript holds no assistant message yet — an adapter that cannot read a
-# signal does not fire.
-omp_derive() { # omp_derive <jsonl>
-    awk '
+# omp_derive [drop-first-line] — one pass over the transcript read on stdin,
+# the last signal wins: the last assistant stopReason, the last ask call and
+# whether a tool result answered it, the in_progress task of the newest todo
+# result and the plan progress its phases count, the last tool call name and
+# intent, and the last assistant text. Prints "state<US>detail", or nothing
+# when the transcript holds no assistant message yet — an adapter that cannot
+# read a signal does not fire. The argument "1" drops the first line before
+# deriving: the partial first line of a tail window whose head lies before
+# the window.
+omp_derive() { # omp_derive [drop]
+    awk -v drop="${1:-0}" '
         BEGIN { US = sprintf("%c", 31) }
+        NR == 1 && drop { next }
         index($0, "\"type\":\"message\"") == 0 { next }
         {
             if (index($0, "\"role\":\"assistant\"") > 0) {
@@ -593,7 +596,45 @@ omp_derive() { # omp_derive <jsonl>
             if (length(d) > 200) d = substr(d, 1, 200)
             printf "%s%s%s\n", st, US, d
         }
-    ' "$1"
+    '
+}
+
+# omp_derive_tail <jsonl> — the bounded cold parse (PERF-3): the last
+# TMUX_FZF_TRANSCRIPT_TAIL_BYTES (default 3 MiB) of the transcript through
+# the same state machine, so a memo miss or a rewritten transcript no longer
+# awk-scans the whole 50-200 MB file. The window starts mid-line unless the
+# byte before it is a newline, so its partial first line is dropped; a
+# window that carries no assistant signal and does not start at the file
+# beginning means the signal is older than the window, and the full parse
+# takes over so an odd file still derives. A file that fits the window is
+# parsed whole.
+omp_derive_tail() { # omp_derive_tail <jsonl>
+    local f="$1" size tail_bytes base prev out
+    size="$(wc -c < "$f" 2>/dev/null)"
+    size="${size//[!0-9]/}"
+    [[ "$size" =~ ^[0-9]+$ ]] || size=0
+    tail_bytes="${TMUX_FZF_TRANSCRIPT_TAIL_BYTES:-3145728}"
+    [[ "$tail_bytes" =~ ^[1-9][0-9]*$ ]] || tail_bytes=3145728
+    if (( size > tail_bytes )); then
+        base=$(( size - tail_bytes ))
+        # the byte just before the window (tail -c is 1-based): a newline
+        # means the window starts at a line boundary, so its first line is
+        # complete; otherwise the first line is partial and goes
+        prev="$(tail -c "+$base" "$f" | head -c 1 | od -An -tu1 | tr -d ' \n')"
+        if [[ "$prev" == "10" ]]; then
+            out="$(tail -c "+$(( base + 1 ))" "$f" | omp_derive 0)"
+        else
+            out="$(tail -c "+$(( base + 1 ))" "$f" | omp_derive 1)"
+        fi
+        # no signal in the window and the window is not the file start: the
+        # signal may be older than the window — the full parse keeps odd
+        # files correct
+        [[ -n "$out" ]] || out="$(omp_derive < "$f")"
+    else
+        out="$(omp_derive < "$f")"
+    fi
+    [[ -n "$out" ]] || return 1
+    printf '%s\n' "$out"
 }
 
 # omp_adapt <jsonl> <pane-id> — "state<US>detail" for the transcript, or
@@ -621,7 +662,8 @@ omp_adapt() { # omp_adapt <jsonl> <pane-id>
             return 0
         fi
     fi
-    out="$(omp_derive "$f")"
+    # PERF-3: the cold parse reads a bounded tail instead of the whole file
+    out="$(omp_derive_tail "$f")"
     [[ -n "$out" ]] || return 1
     st="${out%%$sep*}"; d="${out#*$sep}"
     mkdir -p "${cf%/*}" 2>/dev/null
