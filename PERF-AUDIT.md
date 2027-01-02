@@ -1,0 +1,94 @@
+# Pane render performance audit
+
+Measured on 2027-01-01 against `dbe5865` (macOS, tmux 3.8, 9 pane dirs, 5 omp
+panes, fzf 0.77). Goal: the pane picker opens **instantly** (pane list on
+screen) and the process/agent detail (states, subprocess tree, git badges)
+arrives after, never blocking a keystroke.
+
+## What was measured
+
+```
+tmzfzf-board snapshot   cold cache, real omp sessions   0.98 s   <-- first open
+tmzfzf-board snapshot   cold cache, no omp sessions     0.24 s
+tmzfzf-board snapshot   warm cache                      0.15-0.20 s
+.pane-render refresh    warm                            0.19 s
+.pane-render refresh    first invocation                1.18 s
+.pane-render refresh    fresh picker cache, warm tmp/OS  0.19 s
+.pane-render tick       picker cache set                0.006 s
+.pane-render auto       picker cache set                0.005 s
+.pane-render header     warm                            0.008 s
+mru.sh prune                                         0.031 s
+```
+
+Subprocess timeline of a cold snapshot (wrapper around `tmux`/`ps`/`git`):
+tmux 3 calls = 0.079 s; **0.88 s gap** inside the pane loop before the git
+pass; 9 `git status` calls spawn together and finish in ~70 ms.
+With `HOME` emptied (no sidecars, capture path): several **350 ms** gaps —
+one per spinner re-sample — interleaved with 25 ms `tmux capture-pane`
+spawns.
+
+## Root causes, in order of pain
+
+1. **The picker waits for the whole snapshot before fzf opens.**
+   `scripts/pane.sh:108` runs `tree="$("$CURRENT_DIR/.pane-render" refresh)"`
+   synchronously; `refresh` recomputes everything (`compute_snapshot` ->
+   `snapshot_rust`, then tree+picks+legend, writing cache). First open after
+   a cache miss costs 0.7-1.2 s of blank screen. Every 2 s the fzf
+   `every(2):reload(refresh)` runs the same full snapshot synchronously in
+   the reload; a keystroke whose `auto` sees a stale stamp also re-renders
+   synchronously (`render_cached` -> `render_fresh`).
+2. **`std::thread::sleep(350ms)` in the spinner rotation check**
+   (`rust/tmfzf-board/src/main.rs:1858`, bash twin `.pane-render:1582`).
+   For every pane whose capture looks busy and whose cached sample is
+   missing/stale/identical, the snapshot sleeps 350 ms and captures again —
+   serially, inside the pane loop. Genuine busy panes with a frozen spinner
+   pay it on **every** refresh. This is what makes refreshes janky.
+3. **Cold omp transcript parse: 0.74 s.**
+   Cold cache with real omp sessions 0.98 s vs 0.24 s without them. The v4
+   memo (`main.rs:1580-1655`) resumes appends from the stored offset, but a
+   cache miss / rewrite falls back to `read_to_string` of the whole file and
+   a full line pass — live transcripts here are 54 MB, 101 MB, 200 MB.
+4. **Serial per-pane subprocess work.**
+   `tmux capture-pane` per ambiguous pane (~25 ms each) is spawned
+   sequentially; `ps` once (~50 ms) is fine; `git status` for 9 dirs every
+   30 s TTL is already spawned in parallel (~70 ms wall) — not a problem.
+   Rust also spawns `date` (`main.rs:2309-2332`) for formatting.
+5. **Startup chrome before fzf:** `mru.sh prune` 31 ms, `header` 8 ms,
+   `.envs` 2 ms — negligible once (1) is fixed.
+
+## Tasks (one per Splash run)
+
+- **PERF-1 — Instant open, background refresh (progressive render).**
+  `pane.sh switch`/`join` must show the picker immediately: seed fzf with the
+  last rendered tree persisted across picker runs (e.g.
+  `${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/pane-picker/{tree,picks,legend,stamp}`),
+  or a minimal tree built from one `tmux list-panes -a` call when no cache
+  exists; then trigger the full refresh asynchronously (`start:reload` or
+  the first `every` tick) so agent states/subprocess tree land after. Make
+  `render_cached`/`auto` never recompute synchronously: on a stale stamp
+  serve the cached rows and kick a background refresh that updates the cache
+  (the next tick/timer reloads the fresh rows). Header from cache when
+  available.
+- **PERF-2 — Remove the 350 ms sleep from the snapshot (bash + Rust parity).**
+  Use the persistent per-pane `cap/<pid>` samples without blocking: keep the
+  existing rotating proof (previous token differs, age 1..30 s), otherwise
+  record the current sample and let the next refresh (or a background
+  confirm) decide; never sleep inside `compute_snapshot`. Keep frozen-spinner
+  panes from sticking in running (two identical samples across refreshes must
+  end running). Tests for both halves.
+- **PERF-3 — Bound the cold transcript parse.**
+  When the v4 memo is absent or a transcript was rewritten, do not read the
+  whole 50-200 MB file into memory; parse a bounded tail (last N lines/bytes
+  enough to derive state, detail and todo progress) or stream it, keeping
+  exact parity with `omp-adapter` tests; incremental append path stays.
+- **PERF-4 — Snapshot subprocess budget.**
+  Parallelize per-pane `capture-pane` (bounded concurrency) in both halves,
+  and drop avoidable spawns (`date` in Rust, duplicate tmux calls); keep the
+  git badge parallel spawn. Add a micro-benchmark/regression guard for a
+  warm snapshot (< 150 ms target) if the test harness can host it.
+
+## Not render latency (stays open in FUTURE-WORK)
+
+- zazencodes 7 — **Hidden-window pre-sizing** (resize jank between agents).
+- fleet 9 — **Listening ports per agent** (`lsof` on the slow tick).
+- Everything else in `PRIORITIES.md` P1-P4 is feature work, not render speed.
