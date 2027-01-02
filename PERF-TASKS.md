@@ -103,8 +103,10 @@ temp dir its EXIT trap removes (only a CLI-usage edge case).
 Goal: `compute_snapshot` never blocks; same bash + Rust rules.
 
 What landed:
-- Both halves drop the sleep and the second capture; one capture per pane
-  per refresh. The persistent sample
+- Both halves drop the serial sleep and the serial second capture; one
+  capture per pane per refresh for warm-trusted panes. (The L1 fix below
+  adds back ONE shared batch re-capture for panes with no trusted sample.)
+  The persistent sample
   `${XDG_CACHE_HOME:-~/.cache}/tmux-fzf/cap/<pid>` is 3 lines:
   `timestamp`, `busy token`, `capture fingerprint` (FNV-1a/32 of the capture,
   byte-identical across bash `cap_fingerprint` and Rust `cap_fingerprint`).
@@ -112,9 +114,15 @@ What landed:
   - token differs → `running`
   - token same, fingerprint differs → `running` (screen still changing)
   - token same, fingerprint same → frozen remnant → falls to `done`
-  - no sample / age > 30 s / legacy 2-line sample → provisional `running`
-    for this pass; the fresh 3-line sample lets the next refresh (≤ 2 s, or
-    the next status tick) decide.
+  - no sample / age > 30 s / legacy 2-line sample → the pane joins the
+    one-shot re-capture batch (L1 fix): after the analysis pass the
+    snapshot runs ONE bounded second-capture batch for exactly those panes
+    after a single shared 0.35 s sleep (8-wide pool shape, never one sleep
+    per pane), applying the old verdicts — identical re-capture → frozen
+    remnant → `done`, different screen still busy → `running`, spinner gone
+    → `done` — and writes the re-captured token+fingerprint as the pane's
+    fresh 3-line sample, so the next refresh judges it without a re-sample.
+    A snapshot with no cold pane pays no sleep and no second capture.
 - CPU stuck check on `running` unchanged. Sample written atomically
   (temp+rename) in both halves.
 - Files: `rust/tmfzf-board/src/main.rs` (`cap_fingerprint`, capture block
@@ -127,10 +135,17 @@ What landed:
   snapshot (HOME empty) 0.73–1.2 s → **0.32 s**; full suite 46/46 green.
 - Note: tests were run against a stale release binary at first — rebuild
   with `cargo build --release` after Rust edits (see PERF-5+ stale binary).
-- Tests: perf.t.sh asserts no sleep is invoked (stub `sleep`), single
-  capture per pane, rotating / frozen / screen-change / stale / cold cases,
-  3-line format both halves, FNV reference vectors in `cargo test`; spinner,
-  pane and the rest of the suite stay green.
+- Tests: perf.t.sh asserts the sleep stub's calls (no sleep at all on the
+  warm-trusted path; exactly one 0.35 s batch sleep per snapshot that has
+  cold panes, however many), single capture per warm pane, second capture
+  for exactly the cold panes, rotating / frozen / screen-change / stale /
+  cold / legacy / structural cases resolving on the first refresh, 3-line
+  format both halves, FNV reference vectors in `cargo test`; spinner, pane
+  and the rest of the suite stay green.
+- L1 measured cost: the batch sleep is paid once per snapshot regardless of
+  the number of cold panes (1 vs 3 cold frozen busy panes: +~350 ms once,
+  no per-pane scaling); each cold pane adds one ~25 ms capture, first cycle
+  only — the next refresh is warm-trusted and pays nothing.
 
 ## PERF-3 — bound the cold transcript parse — **DONE (`f977628`)**
 

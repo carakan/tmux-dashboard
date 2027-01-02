@@ -41,10 +41,13 @@ state_of() { # state_of <pane-id> — the pane's state from the agents contract
         awk -F"$sep" -v p="$1" '$1 == p { print $5 }'
 }
 
-# 1. every omp spinner frame, rotating across the two captures, reads running
+# 1. every omp spinner frame reads running: each iteration starts cold, so
+# the one-shot re-sample sees the rotation between the two captures and the
+# frame reads running
 prevc=0
 for start in 0 1 2 3 4 5 6 7; do
     echo "$start" > "$SANDBOX/.spinc"
+    rm -rf "$XDG_CACHE_HOME/tmux-fzf/cap"
     st=$(state_of %5)
     if [ "$st" = "running" ]; then
         prevc=$((prevc + 1))
@@ -63,6 +66,7 @@ export STUB_FRAMES="⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤"
 prevc=0
 for start in 0 1 2 3 4 5 6 7; do
     echo "$start" > "$SANDBOX/.spinc"
+    rm -rf "$XDG_CACHE_HOME/tmux-fzf/cap"
     st=$(state_of %5)
     if [ "$st" = "running" ]; then prevc=$((prevc + 1)); else
         TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL spinner frame start=$start read '$st' instead of running"
@@ -79,15 +83,15 @@ fi
 #    an old one it ages out to ready. The persistent capture sample from the
 #    loop above holds a different frame — which would prove rotation between
 #    two refreshes — so drop it first: this phase starts with no history.
-#    The first refresh after the drop reads running provisionally (the
-#    three-line sample it stores lets the next refresh, at most two seconds
-#    away, judge); age the stored sample into the trusted window and the
-#    frozen frame is demoted.
+#    The first refresh after the drop re-samples inside the snapshot: the
+#    identical re-capture is the frozen remnant, so the pane reads done on
+#    the spot. Age the stored sample into the trusted window and the frozen
+#    frame is still demoted, without a re-sample.
 rm -rf "$XDG_CACHE_HOME/tmux-fzf/cap"
 export STUB_FRAMES="⣠ ⣠ ⣠ ⣠"
 echo 0 > "$SANDBOX/.spinc"
 st=$(STUB_LAST_OUT_5=$(date +%s) state_of %5)
-assert_eq "the first refresh reads a cold sample running" "running" "$st"
+assert_eq "a cold frozen spinner resolves to done on the first refresh" "done" "$st"
 age_cap_sample "$XDG_CACHE_HOME/tmux-fzf/cap/%5" 5
 st=$(STUB_LAST_OUT_5=$(date +%s) state_of %5)
 assert_eq "a frozen omp spinner frame is demoted to done" "done" "$st"

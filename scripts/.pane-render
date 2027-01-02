@@ -1306,10 +1306,12 @@ snapshot_rust() {
 compute_snapshot() {
     local tas_dir tas_now agent_re agent_roots gpath gnow gbr gdirty gcache gout gt fresh
     local cap_cf cap_prev cap_fp cap_prev_fp cap_trusted cap_age capl ci \
-        git_cachedir git_all git_stale entry capline gtline busy_tok
+        git_cachedir git_all git_stale entry capline gtline busy_tok \
+        resample_tmpdir ri
     local snooze_real pidx cap_tmpdir cap_out jpid stuck_all stuck_cand
     local -a capl gt pA_state pA_finish pA_ackevid pA_pubdetail pA_needs \
-        pA_stuckapid pA_agent cap_order cap_jobs
+        pA_stuckapid pA_agent cap_order cap_jobs rjobs \
+        resample_idx resample_pid resample_fp
     if [ "${TMUX_FZF_NO_RUST:-0}" != "1" ] && [ -x "$bin" ] && snapshot_rust; then
         return 0
     fi
@@ -1935,9 +1937,13 @@ compute_snapshot() {
             # screen fingerprint changing, proves the pane is still working;
             # an identical sample is a frozen remnant and falls through to
             # done. A missing, stale or malformed sample (including the
-            # legacy two-line form) reads running provisionally: the fresh
-            # three-line sample lets the next refresh, at most two seconds
-            # away, decide — a frozen remnant clears there.
+            # legacy two-line form) reads running provisionally for this
+            # pass: the pane joins the one-shot re-capture batch below,
+            # which applies the old in-snapshot rule — an identical
+            # re-capture is the frozen remnant (done), a different screen
+            # still spinning reads running, a spinner that is gone reads
+            # done — and writes the fresh three-line sample then, so the
+            # next refresh judges the pane without a re-sample.
             cap_cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap/$pid"
             cap_fp=$(cap_fingerprint "$captured")
             cap_prev=""; cap_prev_fp=""; cap_trusted=0; cap_age=0
@@ -1971,11 +1977,13 @@ compute_snapshot() {
                         && _why_cap_resample="frozen: sample ${cap_age}s old"
                 fi
             else
-                # no usable sample: running provisionally, and the fresh
-                # sample below lets the next refresh decide
+                # no usable sample: running provisionally, and the
+                # re-capture batch below judges this pane and writes the
+                # fresh sample
                 state=running
-                [[ "$pid" = "$why_pane" ]] \
-                    && _why_cap_resample="provisional: no usable sample"
+                resample_idx+=("$pidx")
+                resample_pid+=("$pid")
+                resample_fp+=("$cap_fp")
             fi
             if [[ "$state" == running ]]; then
                 # A rotating spinner only means progress while the agent's
@@ -1992,12 +2000,15 @@ compute_snapshot() {
                 # the tail pass answers it from one ps spawn
                 [[ -n "$apid" ]] && pA_stuckapid[$pidx]="$apid"
             fi
-            # this refresh's token and screen fingerprint feed the next
-            # refresh's check
-            mkdir -p "${cap_cf%/*}" 2>/dev/null
-            printf '%s\n%s\n%s\n' "$tas_now" "$busy_tok" "$cap_fp" \
-                > "$cap_cf.tmp" 2>/dev/null \
-                && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
+            if [ "$cap_trusted" -eq 1 ]; then
+                # this refresh's token and screen fingerprint feed the next
+                # refresh's check (the re-captured panes write theirs after
+                # their second capture)
+                mkdir -p "${cap_cf%/*}" 2>/dev/null
+                printf '%s\n%s\n%s\n' "$tas_now" "$busy_tok" "$cap_fp" \
+                    > "$cap_cf.tmp" 2>/dev/null \
+                    && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
+            fi
         elif [[ "$captured" =~ $ask_re ]] || ask_struct "$captured"; then
             state=ask
             [[ "$pid" = "$why_pane" ]] && { _why_cap_ask=yes; _why_win=capture; }
@@ -2008,6 +2019,72 @@ compute_snapshot() {
         [[ -n "$state" ]] || state=done
         pA_state[$pidx]="$state"
     done <<< "$panes_raw"
+
+    # L1: the panes whose busy verdict had no trusted cap sample get ONE
+    # bounded second-capture batch after a single 0.35 s sleep — the old
+    # in-snapshot re-sample, batched through the same capture pool shape as
+    # phase B rather than a serial sleep per pane. The old verdict applies
+    # to those panes alone: an identical re-capture is the frozen remnant
+    # (done), a different screen still carrying a busy token reads running,
+    # a spinner that is gone reads done. The re-captured token and screen
+    # feed the next refresh's sample, so it stays trusted from there. When
+    # no pane needs it, the snapshot pays no sleep and no second capture.
+    if [ "${#resample_idx[@]}" -gt 0 ]; then
+        sleep 0.35
+        resample_tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-fzf-resample.XXXXXX")"
+        rjobs=()
+        for rpid in "${resample_pid[@]}"; do
+            if [ "${#rjobs[@]}" -ge 8 ]; then
+                wait "${rjobs[0]}" 2>/dev/null
+                rjobs=("${rjobs[@]:1}")
+            fi
+            (
+                cap_out=$(tmux capture-pane -p -t "$rpid" -S -5 2>/dev/null)
+                printf '%s' "$cap_out" > "$resample_tmpdir/$rpid"
+            ) &
+            rjobs+=("$!")
+        done
+        for jpid in "${rjobs[@]}"; do
+            wait "$jpid" 2>/dev/null
+        done
+        ri=0
+        while [ "$ri" -lt "${#resample_idx[@]}" ]; do
+            pidx="${resample_idx[$ri]}"
+            pid="${resample_pid[$ri]}"
+            cap_cf="${XDG_CACHE_HOME:-$HOME/.cache}/tmux-fzf/cap/$pid"
+            captured=""
+            [ -f "$resample_tmpdir/$pid" ] && captured="$(< "$resample_tmpdir/$pid")"
+            cap_fp=$(cap_fingerprint "$captured")
+            busy_tok=""
+            if [[ "$captured" =~ $busy_re ]]; then
+                busy_tok="${BASH_REMATCH[0]}"
+            elif busy_struct "$captured"; then
+                # the vocabulary missed: the structural activity glyphs
+                # still read busy
+                busy_tok="$_busy_struct"
+            fi
+            if [ "$cap_fp" = "${resample_fp[$ri]}" ]; then
+                # the re-capture never moved: the frozen remnant
+                state=done
+                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=frozen
+            elif [ -n "$busy_tok" ]; then
+                # still busy on a different screen: the spinner rotates
+                state=running
+                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=rotating
+            else
+                state=done
+                [[ "$pid" = "$why_pane" ]] && _why_cap_resample=busy-gone
+            fi
+            pA_state[$pidx]="$state"
+            # the re-captured token and screen feed the next refresh's check
+            mkdir -p "${cap_cf%/*}" 2>/dev/null
+            printf '%s\n%s\n%s\n' "$tas_now" "$busy_tok" "$cap_fp" \
+                > "$cap_cf.tmp" 2>/dev/null \
+                && mv -f "$cap_cf.tmp" "$cap_cf" 2>/dev/null
+            ri=$((ri + 1))
+        done
+        rm -rf "$resample_tmpdir" 2>/dev/null
+    fi
 
     # PERF-4: the batched CPU sample answers every deferred stuck check from
     # one ps spawn. The children ride the ps snapshot this refresh already

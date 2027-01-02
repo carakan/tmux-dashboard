@@ -2179,6 +2179,12 @@ fn build_snapshot() -> io::Result<Snapshot> {
             stuck_await.insert(row_idx, apid.clone());
         }
     }
+    // L1: the (row index, pane id) of every busy pane whose verdict has
+    // no trusted cap sample, with the first capture's fingerprint: the
+    // one-shot re-capture batch below judges them and writes their
+    // samples.
+    let mut resample: Vec<(usize, String)> = Vec::new();
+    let mut resample_fp: std::collections::HashMap<usize, String> = Default::default();
     for (row_idx, _pid) in &cap_jobs {
         let row = &rows[*row_idx];
         let pid = &row[0];
@@ -2203,30 +2209,41 @@ fn build_snapshot() -> io::Result<Snapshot> {
             // still working; an identical sample is a frozen
             // remnant and falls through to done. A missing, stale
             // or malformed sample (including the legacy two-line
-            // form) reads running provisionally: the fresh
-            // three-line sample lets the next refresh, at most
-            // two seconds away, decide — a frozen remnant clears
-            // there.
+            // form) reads running provisionally for this pass: the
+            // pane joins the one-shot re-capture batch below,
+            // which applies the old in-snapshot rule — an
+            // identical re-capture is the frozen remnant (done), a
+            // different screen still spinning reads running, a
+            // spinner that is gone reads done — and writes the
+            // fresh three-line sample then, so the next refresh
+            // judges the pane without a re-sample.
             let cap_cf = cache_home().join("tmux-fzf").join("cap").join(pid);
             // The bash half hashes the capture as its shell holds
             // it — command substitution strips the trailing
             // newlines — so the fingerprint hashes the same shape.
             let cap_fp = cap_fingerprint(captured.trim_end_matches('\n'));
+            let mut trusted = false;
             let mut frozen = false;
             if let Ok(text) = std::fs::read_to_string(&cap_cf) {
                 let lines: Vec<&str> = text.lines().collect();
                 if lines.len() == 3 {
                     if let Ok(ts) = lines[0].trim().parse::<u64>() {
                         if tas_now.saturating_sub(ts) <= 30 {
+                            trusted = true;
                             frozen = lines[1] == busy_tok
                                 && lines[2].trim() == cap_fp.to_string();
                         }
                     }
                 }
             }
-            if !frozen {
-                // rotating, the screen still changing, or no
-                // usable sample to judge by: running
+            if !trusted {
+                // provisional: the re-capture batch below judges
+                // this pane and writes the fresh sample
+                fr.state = "running".into();
+                resample.push((*row_idx, pid.clone()));
+                resample_fp.insert(*row_idx, cap_fp.to_string());
+            } else if !frozen {
+                // rotating or the screen still changing: running
                 fr.state = "running".into();
             }
             if fr.state == "running" {
@@ -2241,14 +2258,17 @@ fn build_snapshot() -> io::Result<Snapshot> {
                     stuck_await.insert(*row_idx, apid.clone());
                 }
             }
-            // this refresh's token and screen fingerprint feed
-            // the next refresh's check
-            if let Some(parent) = cap_cf.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let cap_tmp = cap_cf.with_extension("tmp");
-            if std::fs::write(&cap_tmp, format!("{}\n{}\n{}\n", tas_now, busy_tok, cap_fp)).is_ok() {
-                let _ = std::fs::rename(&cap_tmp, &cap_cf);
+            if trusted {
+                // this refresh's token and screen fingerprint feed
+                // the next refresh's check (the re-captured panes
+                // write theirs after their second capture)
+                if let Some(parent) = cap_cf.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let cap_tmp = cap_cf.with_extension("tmp");
+                if std::fs::write(&cap_tmp, format!("{}\n{}\n{}\n", tas_now, busy_tok, cap_fp)).is_ok() {
+                    let _ = std::fs::rename(&cap_tmp, &cap_cf);
+                }
             }
         } else if ASK_MARKS.iter().any(|m| captured.contains(m))
             || ask_struct(&captured)
@@ -2259,6 +2279,75 @@ fn build_snapshot() -> io::Result<Snapshot> {
         // sits at its prompt); the tail below picks done or ready
         if fr.state.is_empty() {
             fr.state = "done".into();
+        }
+    }
+
+    // L1: the panes whose busy verdict had no trusted cap sample get ONE
+    // bounded second-capture batch after a single 350 ms sleep — the old
+    // in-snapshot re-sample, batched through the same capture pool shape
+    // as phase B rather than a serial sleep per pane. The old verdict
+    // applies to those panes alone: an identical re-capture is the frozen
+    // remnant (done), a different screen still carrying a busy token
+    // reads running, a spinner that is gone reads done. The re-captured
+    // token and screen feed the next refresh's sample, so it stays
+    // trusted from there. When no pane needs it, the snapshot pays no
+    // sleep and no second capture.
+    if !resample.is_empty() {
+        std::thread::sleep(Duration::from_millis(350));
+        for chunk in resample.chunks(CAP_POOL) {
+            let mut results: Vec<(usize, String)> = Vec::with_capacity(chunk.len());
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(chunk.len());
+                for (row_idx, pid) in chunk {
+                    let pid = pid.clone();
+                    handles.push(scope.spawn(move || {
+                        (
+                            *row_idx,
+                            tmux_cmd(&["capture-pane", "-p", "-t", &pid, "-S", "-5"])
+                                .unwrap_or_default(),
+                        )
+                    }));
+                }
+                for h in handles {
+                    if let Ok(r) = h.join() {
+                        results.push(r);
+                    }
+                }
+            });
+            for (row_idx, captured) in results {
+                let pid = &rows[row_idx][0];
+                let fr = facts[row_idx]
+                    .as_mut()
+                    .expect("phase A recorded every capture row");
+                let first_fp = resample_fp.get(&row_idx).cloned().unwrap_or_default();
+                // The bash half hashes the capture as its shell holds
+                // it — command substitution strips the trailing
+                // newlines — so the fingerprint hashes the same shape.
+                let cap_fp = cap_fingerprint(captured.trim_end_matches('\n'));
+                let mut busy_tok = busy_sig(&captured);
+                if busy_tok.is_empty() {
+                    busy_tok = busy_struct(&captured);
+                }
+                if cap_fp.to_string() == first_fp {
+                    // the re-capture never moved: the frozen remnant
+                    fr.state = "done".into();
+                } else if !busy_tok.is_empty() {
+                    // still busy on a different screen: the spinner rotates
+                    fr.state = "running".into();
+                } else {
+                    fr.state = "done".into();
+                }
+                // the re-captured token and screen feed the next
+                // refresh's check
+                let cap_cf = cache_home().join("tmux-fzf").join("cap").join(pid);
+                if let Some(parent) = cap_cf.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let cap_tmp = cap_cf.with_extension("tmp");
+                if std::fs::write(&cap_tmp, format!("{}\n{}\n{}\n", tas_now, busy_tok, cap_fp)).is_ok() {
+                    let _ = std::fs::rename(&cap_tmp, &cap_cf);
+                }
+            }
         }
     }
 
@@ -2300,25 +2389,30 @@ fn build_snapshot() -> io::Result<Snapshot> {
         let ack_evid = f.ack_evid;
         // The deferred CPU stuck checks, in row order: the batched sample
         // answers them exactly as the per-agent ps answered them. A failed
-        // batch drops the sample and reads alive, like the old path.
-        if let Some(apid) = stuck_await.get(&row_idx) {
-            let thr: u64 = std::env::var("TMUX_FZF_STUCK_SECS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(600);
-            match &cpu_batch {
-                None => {
-                    let _ = std::fs::remove_file(stuck_dir.join(apid));
-                }
-                Some(map) => {
-                    let mut cur = map.get(apid).copied().unwrap_or(0);
-                    if let Some(kids) = ps.children.get(apid) {
-                        for k in kids {
-                            cur += map.get(k).copied().unwrap_or(0);
-                        }
+        // batch drops the sample and reads alive, like the old path. Only
+        // a pane still reading running is judged — a pane the re-capture
+        // batch resolved to done keeps its done, exactly as the bash
+        // half's tail pass guards on the state.
+        if state == "running" {
+            if let Some(apid) = stuck_await.get(&row_idx) {
+                let thr: u64 = std::env::var("TMUX_FZF_STUCK_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(600);
+                match &cpu_batch {
+                    None => {
+                        let _ = std::fs::remove_file(stuck_dir.join(apid));
                     }
-                    if cpu_idle_judge(apid, thr, tas_now, cur, &stuck_dir) {
-                        state = "stuck".into();
+                    Some(map) => {
+                        let mut cur = map.get(apid).copied().unwrap_or(0);
+                        if let Some(kids) = ps.children.get(apid) {
+                            for k in kids {
+                                cur += map.get(k).copied().unwrap_or(0);
+                            }
+                        }
+                        if cpu_idle_judge(apid, thr, tas_now, cur, &stuck_dir) {
+                            state = "stuck".into();
+                        }
                     }
                 }
             }
