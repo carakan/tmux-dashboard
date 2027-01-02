@@ -132,7 +132,45 @@ What landed:
   3-line format both halves, FNV reference vectors in `cargo test`; spinner,
   pane and the rest of the suite stay green.
 
-## PERF-3 — bound the cold transcript parse — **OPEN**
+## PERF-3 — bound the cold transcript parse — **DONE (`f977628`)**
+
+What landed:
+- Rust (`rust/tmfzf-board/src/main.rs`): `TRANSCRIPT_TAIL_DEFAULT` = 3 MiB,
+  `transcript_tail_bytes()` reads `TMUX_FZF_TRANSCRIPT_TAIL_BYTES` (positive
+  integer, default otherwise); `omp_derive_tail_at` seeks to
+  `size - window`, checks the byte before the window is a newline (aligned)
+  or drops the partial first line through the first newline, feeds the
+  complete lines through `DeriveState` → `finalize`. The memo stores
+  absolute offsets (`memo_off = window_start + dropped + fed`,
+  `memo_size = window_start + read`), so the incremental path resumes an
+  append at EOF unchanged. A window with no assistant signal that did not
+  start at 0 falls back to a `BufReader` streaming full parse. The old
+  `read_to_string` fallback is gone; `omp_derive_consumed`/`omp_derive` are
+  `#[cfg(test)]` now. Two unit tests: noise larger than the window with the
+  signal at the end (same pair as full parse, absolute offsets, append
+  resumes at EOF); signal only at the file start (fallback derives with
+  full-parse offsets).
+- Bash twin (`scripts/.pane-render`): `omp_derive [drop]` reads stdin
+  (optional drop-first-line), `omp_derive_tail` computes the size with
+  `wc -c`, checks the byte before the window with `tail -c +N | head -c 1 |
+  od`, parses `tail -c +N` (no `dd`, no GNU-only flags), and falls back to
+  the full parse when the window yields no signal; `omp_adapt` calls
+  `omp_derive_tail`.
+- Tests: `test/cases/omp-adapter.t.sh` 44 KB synthetic transcript with
+  `TMUX_FZF_TRANSCRIPT_TAIL_BYTES=2048`, signal-at-end and
+  signal-older-than-window on both halves (26 → 47 checks); `cargo test` 32
+  passed; rust.t.sh 13, pane.t.sh 111, perf.t.sh 40; full suite 46/46.
+- Measured (real 110 MB transcript, cold `XDG_CACHE_HOME`): Rust snapshot
+  0.18–0.23 s → 0.043–0.050 s (~4×), memo-hit 0.027–0.038 s unchanged; bash
+  cold refresh 0.45–0.57 s → 0.23 s (~2.2×), warm ~0.19 s; memo line
+  identical (`v4 <mtime> 110315764 110315764`, absolute offset = file size).
+- README documents `TMUX_FZF_TRANSCRIPT_TAIL_BYTES` (3145728).
+
+Known limits: a signal older than the window (e.g. a todo progress or
+pending ask from a very long session) is invisible until a newer event
+arrives; the `!saw_asst` fallback covers files whose signal lies entirely
+outside the window. `omp_replay` (tasks view, `agent-tasks.sh`) still
+full-reads — out of scope.
 
 Goal: a memo miss or rewritten transcript no longer reads/scans 50–200 MB.
 
@@ -185,7 +223,7 @@ a newer event arrives (progress bar / ask missing on a very long session);
 the fallback full parse on `!saw_asst` covers pathological files. Keep the
 window configurable and document it.
 
-## PERF-4 — snapshot subprocess budget — **OPEN**
+## PERF-4 — snapshot subprocess budget — **OPEN** (qwen4 worker running)
 
 Goal: remove serial per-pane `capture-pane` spawns; trim avoidable spawns.
 

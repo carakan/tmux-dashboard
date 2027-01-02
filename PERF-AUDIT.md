@@ -76,12 +76,15 @@ Detailed specs, file:line anchors, tests and acceptance criteria live in
   provisional running (next refresh decides); one capture per pane per
   refresh. Warm snapshot 0.15–0.20 s → 0.113 s; cold capture path 0.73–1.2 s
   → 0.32 s. Full suite 46/46 green.
-- **PERF-3 — Bound the cold transcript parse.**
-  When the v4 memo is absent or a transcript was rewritten, do not read the
-  whole 50-200 MB file into memory; parse a bounded tail (last N lines/bytes
-  enough to derive state, detail and todo progress) or stream it, keeping
-  exact parity with `omp-adapter` tests; incremental append path stays.
-- **PERF-4 — Snapshot subprocess budget.**
+- **PERF-3 — Bound the cold transcript parse. DONE (`f977628`).** A memo
+  miss or rewritten transcript reads only the last
+  `TMUX_FZF_TRANSCRIPT_TAIL_BYTES` (default 3 MiB) in both halves — the
+  partial first line is dropped, the memo keeps absolute offsets so appends
+  still resume at EOF, and a window with no assistant signal falls back to a
+  streamed full parse. Rust cold snapshot 0.18–0.23 s → 0.043–0.050 s; bash
+  cold refresh 0.45–0.57 s → 0.23 s. `omp-adapter.t.sh` 47 checks, full
+  suite 46/46.
+- **PERF-4 — Snapshot subprocess budget.** (status: open)
   Parallelize per-pane `capture-pane` (bounded concurrency) in both halves,
   and drop avoidable spawns (`date` in Rust, duplicate tmux calls); keep the
   git badge parallel spawn. Add a micro-benchmark/regression guard for a
